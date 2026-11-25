@@ -11,14 +11,14 @@ export interface Tank {
   capacity: number // liters
   currentLevel: number // 0-100 %
   lowThreshold: number
-  criticalThreshold: number
+  highThreshold: number
   installationStatus?: InstallationStatus
 }
 
 export interface TankThresholdUpdate {
   tankId: string
   low: number
-  critical: number
+  high: number
 }
 
 export interface Pump {
@@ -181,10 +181,7 @@ export const getBuildingStatus = (building: Building): BuildingStatus => {
   );
   if (installedTanks.length === 0) return "normal";
 
-  if (
-    building.pumps.some((pump) => pump.status === "fault") ||
-    installedTanks.some((tank) => tank.currentLevel <= tank.criticalThreshold)
-  ) {
+  if (building.pumps.some((pump) => pump.status === "fault")) {
     return "critical";
   }
   if (
@@ -192,7 +189,9 @@ export const getBuildingStatus = (building: Building): BuildingStatus => {
       valve.status === "stuck" &&
       getPipelineInstallationStatus(building, valve.pipelineType) === "installed",
     ) ||
-    installedTanks.some((tank) => tank.currentLevel <= tank.lowThreshold)
+    installedTanks.some((tank) =>
+      tank.currentLevel <= tank.lowThreshold || tank.currentLevel >= tank.highThreshold,
+    )
   ) {
     return "attention"
   }
@@ -232,7 +231,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 26,
         lowThreshold: 30,
-        criticalThreshold: 15,
+        highThreshold: 90,
       },
       {
         id: "b1-gt",
@@ -241,7 +240,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 85,
         lowThreshold: 25,
-        criticalThreshold: 10,
+        highThreshold: 90,
       },
       {
         id: "b1-gt-2",
@@ -250,7 +249,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 64,
         lowThreshold: 25,
-        criticalThreshold: 10,
+        highThreshold: 90,
       },
     ],
     pumps: [
@@ -332,7 +331,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 23,
         lowThreshold: 30,
-        criticalThreshold: 15,
+        highThreshold: 90,
       },
       {
         id: "b2-gt",
@@ -341,7 +340,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 61,
         lowThreshold: 25,
-        criticalThreshold: 10,
+        highThreshold: 90,
       },
       {
         id: "b2-gt-2",
@@ -350,7 +349,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 76,
         lowThreshold: 25,
-        criticalThreshold: 10,
+        highThreshold: 90,
       },
     ],
     pumps: [
@@ -432,7 +431,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 91,
         lowThreshold: 40,
-        criticalThreshold: 20,
+        highThreshold: 90,
       },
       {
         id: "b3-gt",
@@ -441,7 +440,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 78,
         lowThreshold: 30,
-        criticalThreshold: 15,
+        highThreshold: 90,
       },
       {
         id: "b3-gt-2",
@@ -450,7 +449,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 83,
         lowThreshold: 30,
-        criticalThreshold: 15,
+        highThreshold: 90,
       },
     ],
     pumps: [
@@ -540,7 +539,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 11,
         lowThreshold: 30,
-        criticalThreshold: 15,
+        highThreshold: 90,
       },
       {
         id: "b4-gt",
@@ -549,7 +548,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 38,
         lowThreshold: 25,
-        criticalThreshold: 10,
+        highThreshold: 90,
       },
       {
         id: "b4-gt-2",
@@ -558,7 +557,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 52,
         lowThreshold: 25,
-        criticalThreshold: 10,
+        highThreshold: 90,
       },
     ],
     pumps: [
@@ -640,7 +639,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 55,
         lowThreshold: 30,
-        criticalThreshold: 15,
+        highThreshold: 90,
       },
       {
         id: "b5-gt",
@@ -649,7 +648,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 67,
         lowThreshold: 25,
-        criticalThreshold: 10,
+        highThreshold: 90,
       },
       {
         id: "b5-gt-2",
@@ -658,7 +657,7 @@ const rawBuildings: Building[] = [
         capacity: 1000,
         currentLevel: 73,
         lowThreshold: 25,
-        criticalThreshold: 10,
+        highThreshold: 90,
       },
     ],
     pumps: [
@@ -753,18 +752,7 @@ export const generateAlerts = (buildings: Building[]): Alert[] => {
   const alerts: Alert[] = []
   buildings.forEach((b) => {
     b.tanks.forEach((t) => {
-      if (t.currentLevel <= t.criticalThreshold) {
-        alerts.push({
-          id: `alert-${b.id}-${t.id}-crit`,
-          buildingId: b.id,
-          buildingName: b.name,
-          severity: "critical",
-          type: "Low Level Critical",
-          message: `${t.name} at ${t.currentLevel}% — CRITICAL threshold breached`,
-          timestamp: new Date(),
-          acknowledged: false,
-        })
-      } else if (t.currentLevel <= t.lowThreshold) {
+      if (t.currentLevel <= t.lowThreshold) {
         alerts.push({
           id: `alert-${b.id}-${t.id}-low`,
           buildingId: b.id,
@@ -772,6 +760,18 @@ export const generateAlerts = (buildings: Building[]): Alert[] => {
           severity: "warning",
           type: "Low Level Warning",
           message: `${t.name} at ${t.currentLevel}% — below low threshold`,
+          timestamp: new Date(),
+          acknowledged: false,
+        })
+      }
+      if (t.currentLevel >= t.highThreshold) {
+        alerts.push({
+          id: `alert-${b.id}-${t.id}-high`,
+          buildingId: b.id,
+          buildingName: b.name,
+          severity: "warning",
+          type: "High Level Warning",
+          message: `${t.name} at ${t.currentLevel}% — above high threshold`,
           timestamp: new Date(),
           acknowledged: false,
         })

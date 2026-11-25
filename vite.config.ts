@@ -18,6 +18,16 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, "/auto_logs_2/api"),
       },
+      "/api/remote-change-threshold": {
+        target: "https://server.manurobotics.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api/, "/auto_logs_2/api"),
+      },
+      "/api/remote-state-change": {
+        target: "https://server.manurobotics.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api/, "/auto_logs_2/api"),
+      },
     },
   },
 })

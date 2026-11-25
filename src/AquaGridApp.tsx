@@ -32,6 +32,10 @@ export default function AquaGridApp() {
     stateRefreshFeedback,
     lastStateUpdatedAt,
     refreshState,
+    isSavingThresholds,
+    thresholdFeedback,
+    isChangingValve,
+    valveFeedback,
     acknowledgeAlert,
     toggleValve,
     updateThresholds,
@@ -156,6 +160,10 @@ export default function AquaGridApp() {
                 onBack={() => setDetailBuildingId(null)}
                 onToggleValve={(buildingId, valveId, status) => toggleValve(buildingId, valveId, status)}
                 onSaveThresholds={(buildingId, updates) => updateThresholds(buildingId, updates)}
+                isSavingThresholds={isSavingThresholds}
+                thresholdFeedback={thresholdFeedback}
+                isChangingValve={isChangingValve}
+                valveFeedback={valveFeedback}
               />
             ) : (
               <Dashboard

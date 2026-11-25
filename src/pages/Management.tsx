@@ -160,7 +160,7 @@ export default function Management({ buildings, onAddToast }: ManagementProps) {
                 <span className="text-sm font-medium" style={{ color: "var(--text-primary)" }}>{t.name}</span>
                 <span className="text-xs font-mono" style={{ color: t.type === "overhead" ? "var(--accent-cyan)" : "#10b981" }}>{t.type.toUpperCase()}</span>
                 <span className="text-xs font-mono" style={{ color: "var(--text-secondary)" }}>{(t.capacity / 1000).toFixed(0)}L</span>
-                <span className="text-xs font-mono font-bold" style={{ color: t.currentLevel < t.criticalThreshold ? "var(--danger-text)" : t.currentLevel < t.lowThreshold ? "var(--warning-text)" : "#10b981" }}>
+                <span className="text-xs font-mono font-bold" style={{ color: t.currentLevel < t.lowThreshold ? "var(--warning-text)" : t.currentLevel >= t.highThreshold ? "var(--accent-cyan)" : "#10b981" }}>
                   {Math.round(t.currentLevel)}%
                 </span>
                 <div className="flex gap-2">
@@ -293,8 +293,8 @@ export default function Management({ buildings, onAddToast }: ManagementProps) {
                 </FieldRow>
                 <FieldRow label="Capacity (Liters)"><input style={inputStyle} type="number" defaultValue={(modal.item?.capacity as number) ?? 50000} /></FieldRow>
                 <div className="grid grid-cols-2 gap-3">
-                  <FieldRow label="Low Threshold %"><input style={inputStyle} type="number" defaultValue={(modal.item?.lowThreshold as number) ?? 30} min="0" max="100" /></FieldRow>
-                  <FieldRow label="Critical Threshold %"><input style={inputStyle} type="number" defaultValue={(modal.item?.criticalThreshold as number) ?? 15} min="0" max="100" /></FieldRow>
+                  <FieldRow label="Low Threshold %"><input style={inputStyle} type="number" defaultValue={(modal.item?.lowThreshold as number) ?? 30} min="0" max="50" /></FieldRow>
+                  <FieldRow label="High Threshold %"><input style={inputStyle} type="number" defaultValue={(modal.item?.highThreshold as number) ?? 90} min="50" max="100" /></FieldRow>
                 </div>
               </>
             )}

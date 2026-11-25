@@ -11,7 +11,7 @@ export type TankKind = "domestic" | "drinking" | "flushing"
 export type TankSystemStatus =
   | "normal"
   | "low"
-  | "critical"
+  | "high"
   | "under-installation"
   | "not-installed"
 
@@ -39,7 +39,7 @@ export interface TankValveInfo {
 
 export interface TankThresholdInfo {
   low: number
-  critical: number
+  high: number
   max: number
 }
 
@@ -75,7 +75,6 @@ export const TANK_LABELS: Record<TankKind, string> = {
 }
 
 export const MAX_TANK_THRESHOLD = 80
-const LOW_TANK_THRESHOLD = 20
 
 const PIPELINE_BY_KIND: Record<TankKind, PipelineType> = {
   domestic: "clean",
@@ -98,11 +97,11 @@ export const TANK_STATUS_META: Record<TankSystemStatus, TankStatusMeta> = {
     border: "var(--warning-border)",
     water: "#0ea5e9",
   },
-  critical: {
-    label: "Critical",
-    color: "var(--danger-text)",
-    surface: "var(--danger-surface)",
-    border: "var(--danger-border)",
+  high: {
+    label: "High",
+    color: "var(--accent-cyan)",
+    surface: "var(--info-surface)",
+    border: "var(--border-strong)",
     water: "#0ea5e9",
   },
   "under-installation": {
@@ -149,14 +148,14 @@ export const formatTimestamp = (date: Date): string =>
   )}:${pad(date.getSeconds())}`
 
 export function resolveTankStatus(
-  tank: Pick<Tank, "currentLevel" | "lowThreshold" | "criticalThreshold"> & {
+  tank: Pick<Tank, "currentLevel" | "lowThreshold" | "highThreshold"> & {
     installationStatus?: InstallationStatus
   },
 ): TankSystemStatus {
   if (tank.installationStatus === "under-installation") return "under-installation"
   if (tank.installationStatus === "not-installed") return "not-installed"
-  if (tank.currentLevel <= tank.criticalThreshold) return "critical"
   if (tank.currentLevel <= tank.lowThreshold) return "low"
+  if (tank.currentLevel >= tank.highThreshold) return "high"
   return "normal"
 }
 
@@ -255,8 +254,8 @@ export function getTankStatusData(building: Building, kind: TankKind): TankStatu
       lastClosedAt: valve && installed ? closedAt(valve) ?? null : null,
     },
     thresholds: {
-      low: LOW_TANK_THRESHOLD,
-      critical: tank?.criticalThreshold ?? 0,
+      low: tank?.lowThreshold ?? 0,
+      high: tank?.highThreshold ?? 90,
       max: MAX_TANK_THRESHOLD,
     },
     lastUpdated: building.lastUpdated,

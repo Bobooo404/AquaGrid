@@ -5,7 +5,7 @@ interface TankModelProps {
   level: number | null;
   width?: number;
   waterColor?: string;
-  thresholds?: { low: number; critical: number } | null;
+  thresholds?: { low: number; high: number } | null;
   ariaLabel?: string;
   flowActive?: boolean;
 }
@@ -180,10 +180,10 @@ export default function TankModel({
             />
             <line
               x1={34}
-              y1={waterY(thresholds.critical)}
+              y1={waterY(thresholds.high)}
               x2={134}
-              y2={waterY(thresholds.critical)}
-              stroke="#ef4444"
+              y2={waterY(thresholds.high)}
+              stroke="#0ea5e9"
               strokeWidth={1.2}
               strokeDasharray="5 4"
               opacity={0.85}

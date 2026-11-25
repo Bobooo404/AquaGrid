@@ -60,6 +60,17 @@ const stateApiRequestBody = {
   building_id: "D",
   wing_id: "1",
 } as const;
+const remoteApiLocation = {
+  site_id: "MAJ101",
+  bldg_id: "D",
+  wing_id: "1",
+} as const;
+const thresholdApiUrl = import.meta.env.PROD
+  ? "/.netlify/functions/api-proxy?endpoint=remote-change-threshold"
+  : "/api/remote-change-threshold";
+const valveApiUrl = import.meta.env.PROD
+  ? "/.netlify/functions/api-proxy?endpoint=remote-state-change"
+  : "/api/remote-state-change";
 const d1SourceBuildingId = initialBuildings[0]?.id;
 
 type StateApiCategory = "flushing" | "domestic" | "drinking";
@@ -149,16 +160,64 @@ async function fetchState(signal: AbortSignal): Promise<StateApiReadings> {
   };
 }
 
-function describeStateError(error: unknown): string {
+type ValveState = "OPEN" | "CLOSE";
+
+function readRemoteError(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const detail: unknown = Reflect.get(payload, "detail");
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item: unknown) => {
+        if (typeof item !== "object" || item === null) return null;
+        const location: unknown = Reflect.get(item, "loc");
+        const message: unknown = Reflect.get(item, "msg");
+        if (typeof message !== "string" || !message.trim()) return null;
+        const field = Array.isArray(location)
+          ? location.filter((part: unknown) => typeof part === "string" || typeof part === "number").join(".")
+          : "";
+        return field ? `${field}: ${message}` : message;
+      })
+      .filter((message): message is string => message !== null);
+    if (messages.length > 0) return messages.join("; ");
+  }
+  const status: unknown = Reflect.get(payload, "status");
+  return typeof status === "string" && status.trim() ? `Server returned ${status}.` : null;
+}
+
+async function postRemoteAction(url: string, body: Record<string, unknown>, fallbackError: string): Promise<void> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  let payload: unknown = null;
+  const text = await response.text();
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw new Error(fallbackError);
+    }
+  }
+
+  if (!response.ok) {
+    throw new Error(readRemoteError(payload) ?? `Request failed with status ${response.status}.`);
+  }
+  if (typeof payload !== "object" || payload === null || Reflect.get(payload, "status") !== "OK") {
+    throw new Error(readRemoteError(payload) ?? "Server did not confirm the change.");
+  }
+}
+
+function describeApiError(error: unknown, fallback: string): string {
   if (!navigator.onLine) {
     return "Internet connection unavailable. Please reconnect and try again.";
   }
   if (error instanceof TypeError) {
     return "Could not reach the server. Check your connection and try again.";
   }
-  return error instanceof Error && error.message
-    ? error.message
-    : "Unable to refresh water levels and valve statuses.";
+  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 export function useSimulation(selectedSite: string | null) {
@@ -172,8 +231,14 @@ export function useSimulation(selectedSite: string | null) {
   const [isRefreshingState, setIsRefreshingState] = useState(false);
   const [stateRefreshFeedback, setStateRefreshFeedback] = useState<StateRefreshFeedback | null>(null);
   const [lastStateUpdatedAt, setLastStateUpdatedAt] = useState<Date | null>(null);
+  const [isSavingThresholds, setIsSavingThresholds] = useState(false);
+  const [thresholdFeedback, setThresholdFeedback] = useState<StateRefreshFeedback | null>(null);
+  const [isChangingValve, setIsChangingValve] = useState(false);
+  const [valveFeedback, setValveFeedback] = useState<StateRefreshFeedback | null>(null);
   const stateRequestRef = useRef<AbortController | null>(null);
   const stateRefreshInProgressRef = useRef(false);
+  const thresholdSaveInProgressRef = useRef(false);
+  const valveChangeInProgressRef = useRef(false);
   const isMountedRef = useRef(true);
   const monitoredBuildings = useMemo(
     () => (selectedSite ? getMonitoredBuildings(buildings) : emptyBuildings),
@@ -250,7 +315,10 @@ export function useSimulation(selectedSite: string | null) {
     } catch (error) {
       if (!isMountedRef.current || (error instanceof DOMException && error.name === "AbortError")) return;
       console.error("Failed to refresh water state:", error);
-      setStateRefreshFeedback({ type: "error", message: describeStateError(error) });
+      setStateRefreshFeedback({
+        type: "error",
+        message: describeApiError(error, "Unable to refresh water levels and valve statuses."),
+      });
     } finally {
       stateRequestRef.current = null;
       stateRefreshInProgressRef.current = false;
@@ -369,7 +437,7 @@ export function useSimulation(selectedSite: string | null) {
             ) return tank;
             if (tank.name.toLowerCase() !== "flushing") return tank;
             const currentLevel =
-              phase === 0 ? tank.criticalThreshold : phase === 1 ? tank.lowThreshold : 100;
+              phase === 0 ? 0 : phase === 1 ? tank.lowThreshold : 100;
             return { ...tank, currentLevel };
           }),
         })),
@@ -417,48 +485,137 @@ export function useSimulation(selectedSite: string | null) {
     // addToast("Pump override applied", "success");
   }, [addToast]);
 
-  const toggleValve = useCallback((buildingId: string, valveId: string, status: "open" | "closed") => {
-    const changedAt = new Date();
-    setBuildings((prev) =>
-      prev.map((b) =>
-        b.id !== buildingId
-          ? b
-          : {
-              ...b,
-              valves: b.valves.map((v) =>
-                v.id !== valveId
-                  ? v
-                  : {
-                      ...v,
-                      manualOverride: true,
-                      status,
-                      lastUpdated: changedAt,
-                      ...(status === "open"
-                        ? { lastOpenedAt: changedAt }
-                        : { lastClosedAt: changedAt }),
-                    }
-              ),
-            }
-      )
-    );
-    // addToast("Valve override applied", "success");
-  }, [addToast]);
+  const toggleValve = useCallback(async (buildingId: string, valveId: string, status: "open" | "closed") => {
+    if (valveChangeInProgressRef.current) return;
+    valveChangeInProgressRef.current = true;
+    setIsChangingValve(true);
+    setValveFeedback(null);
 
-  const updateThresholds = useCallback((buildingId: string, updates: TankThresholdUpdate[]) => {
-    setBuildings((prev) =>
-      prev.map((building) => {
-        if (building.id !== buildingId) return building;
-        return {
-          ...building,
-          tanks: building.tanks.map((tank) => {
-            const update = updates.find((item) => item.tankId === tank.id);
-            return update
-              ? { ...tank, lowThreshold: update.low, criticalThreshold: update.critical }
-              : tank;
-          }),
-        };
-      }),
-    );
+    const isLiveBuilding = buildingId === d1SourceBuildingId;
+    try {
+      if (isLiveBuilding) {
+        const valve = initialBuildings
+          .find((building) => building.id === buildingId)
+          ?.valves.find((item) => item.id === valveId);
+        const tankType = valve ? getStateCategory(valve.name) : null;
+        if (!tankType) throw new Error("Unable to determine the valve's tank type.");
+
+        const valveState: ValveState = status === "open" ? "OPEN" : "CLOSE";
+        await postRemoteAction(
+          valveApiUrl,
+          { ...remoteApiLocation, tank_type: tankType, valve_state_intended: valveState },
+          "Unable to change valve state.",
+        );
+      }
+
+      const changedAt = new Date();
+      setBuildings((prev) =>
+        prev.map((b) =>
+          b.id !== buildingId
+            ? b
+            : {
+                ...b,
+                valves: b.valves.map((v) =>
+                  v.id !== valveId
+                    ? v
+                    : {
+                        ...v,
+                        manualOverride: true,
+                        status,
+                        lastUpdated: changedAt,
+                        ...(status === "open"
+                          ? { lastOpenedAt: changedAt }
+                          : { lastClosedAt: changedAt }),
+                      }
+                ),
+              }
+        )
+      );
+      setValveFeedback({
+        type: "success",
+        message: isLiveBuilding ? "Valve command sent successfully" : "Valve updated locally",
+      });
+    } catch (error) {
+      if (!isMountedRef.current) return;
+      console.error("Failed to change valve state:", error);
+      setValveFeedback({
+        type: "error",
+        message: describeApiError(error, "Unable to change valve state."),
+      });
+    } finally {
+      valveChangeInProgressRef.current = false;
+      if (isMountedRef.current) setIsChangingValve(false);
+    }
+  }, []);
+
+  const updateThresholds = useCallback(async (buildingId: string, updates: TankThresholdUpdate[]) => {
+    if (thresholdSaveInProgressRef.current) return;
+    thresholdSaveInProgressRef.current = true;
+    setIsSavingThresholds(true);
+    setThresholdFeedback(null);
+
+    const isLiveBuilding = buildingId === d1SourceBuildingId;
+    try {
+      if (isLiveBuilding) {
+        for (const update of updates) {
+          const tank = initialBuildings
+            .find((building) => building.id === buildingId)
+            ?.tanks.find((item) => item.id === update.tankId);
+          const tankType = tank ? getStateCategory(tank.name) : null;
+          if (!tankType) throw new Error("Unable to determine the tank type for a threshold update.");
+          if (!Number.isInteger(update.low) || update.low < 0 || update.low > 50) {
+            throw new Error("Low threshold must be an integer between 0 and 50.");
+          }
+          if (!Number.isInteger(update.high) || update.high < 50 || update.high > 100) {
+            throw new Error("High threshold must be an integer between 50 and 100.");
+          }
+          await postRemoteAction(
+            thresholdApiUrl,
+            {
+              ...remoteApiLocation,
+              tank_type: tankType,
+              low_thres: update.low,
+              high_thres: update.high,
+            },
+            "Unable to update thresholds.",
+          );
+        }
+      }
+
+      setBuildings((prev) =>
+        prev.map((building) => {
+          if (building.id !== buildingId) return building;
+          return {
+            ...building,
+            tanks: building.tanks.map((tank) => {
+              const update = updates.find((item) => item.tankId === tank.id);
+              return update
+                  ? {
+                      ...tank,
+                      lowThreshold: update.low,
+                      highThreshold: update.high,
+                    }
+
+                : tank;
+            }),
+          };
+        }),
+      );
+      setThresholdFeedback({
+        type: "success",
+        message: isLiveBuilding ? "Thresholds sent successfully" : "Thresholds updated locally",
+      });
+    } catch (error) {
+      if (!isMountedRef.current) return;
+      console.error("Failed to update thresholds:", error);
+      setThresholdFeedback({
+        type: "error",
+        message: describeApiError(error, "Unable to update thresholds."),
+      });
+    } finally {
+      thresholdSaveInProgressRef.current = false;
+      if (isMountedRef.current) setIsSavingThresholds(false);
+    }
   }, []);
 
   return {
@@ -471,6 +628,10 @@ export function useSimulation(selectedSite: string | null) {
     stateRefreshFeedback,
     lastStateUpdatedAt,
     refreshState,
+    isSavingThresholds,
+    thresholdFeedback,
+    isChangingValve,
+    valveFeedback,
     selectedBuildingId,
     setSelectedBuildingId,
     dismissToast,

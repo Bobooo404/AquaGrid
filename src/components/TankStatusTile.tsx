@@ -275,11 +275,11 @@ export default function TankStatusTile({ type, data, flowEnabled = false, exactL
               border="var(--warning-border)"
             />
             <ThresholdChip
-              label="Critical"
-              value={showThresholdValues ? `${data.thresholds.critical}%` : "-"}
-              color="var(--danger-text)"
-              background="var(--danger-surface)"
-              border="var(--danger-border)"
+              label="High"
+              value={showThresholdValues ? `${data.thresholds.high}%` : "-"}
+              color="var(--accent-cyan)"
+              background="var(--info-surface)"
+              border="var(--border-strong)"
             />
             <ThresholdChip
               label="Max"

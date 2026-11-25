@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, Circle, Sliders, AlertTriangle } from "lucide-react";
+import { ArrowLeft, Circle, Sliders, AlertTriangle, CheckCircle2, AlertCircle } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from "recharts";
@@ -9,14 +9,19 @@ import {
   type TankThresholdUpdate,
 } from "../data/mockData";
 import type { Role } from "../auth/auth";
+import type { StateRefreshFeedback } from "../hooks/useSimulation";
 import TankGrid from "../components/TankGrid";
 
 interface BuildingDetailProps {
   building: Building;
   role: Role;
   onBack: () => void;
-  onToggleValve: (buildingId: string, valveId: string, status: "open" | "closed") => void;
-  onSaveThresholds: (buildingId: string, updates: TankThresholdUpdate[]) => void;
+  onToggleValve: (buildingId: string, valveId: string, status: "open" | "closed") => void | Promise<void>;
+  onSaveThresholds: (buildingId: string, updates: TankThresholdUpdate[]) => void | Promise<void>;
+  isSavingThresholds?: boolean;
+  thresholdFeedback?: StateRefreshFeedback | null;
+  isChangingValve?: boolean;
+  valveFeedback?: StateRefreshFeedback | null;
 }
 
 const tankSeriesColors = ["var(--accent-cyan)", "#10b981", "#f59e0b", "#8b5cf6"];
@@ -95,17 +100,21 @@ export default function BuildingDetail({
   onBack,
   onToggleValve,
   onSaveThresholds,
+  isSavingThresholds = false,
+  thresholdFeedback = null,
+  isChangingValve = false,
+  valveFeedback = null,
 }: BuildingDetailProps) {
   const isAdmin = role === "admin";
   const [confirmValve, setConfirmValve] = useState<string | null>(null);
   const [confirmThresholdSave, setConfirmThresholdSave] = useState(false);
-  const [thresholdsSaved, setThresholdsSaved] = useState(false);
+  const [thresholdValidationError, setThresholdValidationError] = useState<string | null>(null);
   const [historyRange, setHistoryRange] = useState<HistoryRange>("day");
   const [thresholds, setThresholds] = useState<Record<string, number>>(() =>
     Object.fromEntries(
       building.tanks.flatMap((tank) => [
         [`${tank.id}-low`, tank.lowThreshold],
-        [`${tank.id}-crit`, tank.criticalThreshold],
+        [`${tank.id}-high`, tank.highThreshold],
       ]),
     ),
   );
@@ -126,16 +135,25 @@ export default function BuildingDetail({
     [installedTanks, historyRange],
   );
 
-  const saveThresholds = () => {
+  const saveThresholds = async () => {
     const updates: TankThresholdUpdate[] = building.tanks.map((tank) => ({
       tankId: tank.id,
       low: thresholds[`${tank.id}-low`] ?? tank.lowThreshold,
-      critical: thresholds[`${tank.id}-crit`] ?? tank.criticalThreshold,
+      high: thresholds[`${tank.id}-high`] ?? tank.highThreshold,
     }));
     if (updates.length === 0) return;
-    onSaveThresholds(building.id, updates);
-    setThresholdsSaved(true);
-    window.setTimeout(() => setThresholdsSaved(false), 2500);
+
+    const invalid = updates.find((update) =>
+      !Number.isInteger(update.low) || update.low < 0 || update.low > 50 ||
+      !Number.isInteger(update.high) || update.high < 50 || update.high > 100,
+    );
+    if (invalid) {
+      setThresholdValidationError("Low must be 0–50 and High must be 50–100 (whole numbers).");
+      return;
+    }
+
+    setThresholdValidationError(null);
+    await onSaveThresholds(building.id, updates);
   };
 
   const cardStyle = { background: "var(--bg-card)", border: "1px solid var(--border)", boxShadow: "0 1px 8px var(--surface-shadow-soft)" };
@@ -205,7 +223,7 @@ export default function BuildingDetail({
                     <div className="text-[10px] font-mono uppercase mb-2" style={{ color: "var(--text-muted)" }}>Click to Open/Close</div>
                     <button
                       onClick={() => setConfirmValve(valve.id)}
-                      disabled={valve.status === "stuck" || isInstallLocked}
+                      disabled={valve.status === "stuck" || isInstallLocked || isChangingValve}
                       className="w-full min-w-0 whitespace-normal break-words px-2 py-2 rounded-lg text-xs sm:text-[14px] font-mono font-bold leading-tight transition-all sm:px-3"
                       style={{
                         background: isInstallLocked || valve.status === "stuck"
@@ -241,6 +259,20 @@ export default function BuildingDetail({
             );
           })}
         </div>
+        </div>
+      )}
+
+      {isAdmin && valveFeedback && (
+        <div
+          className="flex items-center gap-2 text-xs font-mono px-3 py-2 rounded-xl"
+          style={{
+            background: valveFeedback.type === "success" ? "var(--success-surface)" : "var(--danger-surface)",
+            color: valveFeedback.type === "success" ? "var(--success-text)" : "var(--danger-text)",
+            border: `1px solid ${valveFeedback.type === "success" ? "var(--success-border)" : "var(--danger-border)"}`,
+          }}
+        >
+          {valveFeedback.type === "success" ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+          <span>{valveFeedback.message}</span>
         </div>
       )}
 
@@ -314,16 +346,19 @@ export default function BuildingDetail({
             </h2>
             <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-x-3 gap-y-4 sm:gap-4">
               {building.tanks.flatMap((tank) => [
-                { label: `${tank.name} Low %`, key: `${tank.id}-low`, color: "var(--warning-text)", bg: "var(--warning-surface)", border: "var(--warning-border)" },
-                { label: `${tank.name} Critical %`, key: `${tank.id}-crit`, color: "var(--danger-text)", bg: "var(--danger-surface)", border: "var(--danger-border)" },
+                { label: `${tank.name} Low %`, key: `${tank.id}-low`, color: "var(--warning-text)", bg: "var(--warning-surface)", border: "var(--warning-border)", min: 0, max: 50 },
+                { label: `${tank.name} High %`, key: `${tank.id}-high`, color: "var(--accent-cyan)", bg: "var(--info-surface)", border: "var(--accent-cyan)", min: 50, max: 100 },
               ]).map((field) => (
                 <div key={field.key} className="min-w-0">
                   <label className="mb-1 block min-h-[2.5em] text-[10px] leading-tight sm:text-[12.36px] font-mono" style={{ color: "var(--text-muted)" }}>{field.label}</label>
                   <input
                     type="number"
                     value={thresholds[field.key] ?? 0}
-                    onChange={(e) => setThresholds((prev) => ({ ...prev, [field.key]: Number(e.target.value) }))}
-                    min="0" max="100"
+                    onChange={(e) => {
+                      setThresholds((prev) => ({ ...prev, [field.key]: Number(e.target.value) }));
+                      setThresholdValidationError(null);
+                    }}
+                    min={field.min} max={field.max} step="1"
                     className="w-full min-w-0 px-2 py-2 sm:px-3 rounded-xl text-[12px] sm:text-[14.42px] font-mono outline-none"
                     style={{ background: field.bg, border: `1px solid ${field.border}`, color: field.color }}
                   />
@@ -331,17 +366,27 @@ export default function BuildingDetail({
               ))}
             </div>
             {building.tanks.length > 0 ? (
-              <div className="mt-4 flex items-center gap-3 flex-wrap">
+              <div className="mt-4 flex flex-col items-start gap-2">
                 <button
                   onClick={() => setConfirmThresholdSave(true)}
-                  className="px-4 py-2 rounded-xl text-[14.42px] font-mono font-bold text-white transition-all hover:opacity-90"
+                  disabled={isSavingThresholds}
+                  className="px-4 py-2 rounded-xl text-[14.42px] font-mono font-bold text-white transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
                   style={{ background: "linear-gradient(90deg, var(--accent-cyan), var(--accent-blue))" }}
                 >
-                  Save Thresholds
+                  {isSavingThresholds ? "Saving..." : "Save Thresholds"}
                 </button>
-                {thresholdsSaved && (
-                  <span className="text-[12.36px] font-mono" style={{ color: "var(--success-text)" }}>
-                    Thresholds applied · tank status updated
+                {thresholdValidationError && (
+                  <span className="flex items-center gap-1.5 text-[12.36px] font-mono" style={{ color: "var(--danger-text)" }}>
+                    <AlertCircle size={13} /> {thresholdValidationError}
+                  </span>
+                )}
+                {thresholdFeedback && (
+                  <span
+                    className="flex items-center gap-1.5 text-[12.36px] font-mono"
+                    style={{ color: thresholdFeedback.type === "success" ? "var(--success-text)" : "var(--danger-text)" }}
+                  >
+                    {thresholdFeedback.type === "success" ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+                    {thresholdFeedback.message}
                   </span>
                 )}
               </div>
@@ -367,9 +412,10 @@ export default function BuildingDetail({
                   setThresholds(Object.fromEntries(
                     building.tanks.flatMap((tank) => [
                       [`${tank.id}-low`, tank.lowThreshold],
-                      [`${tank.id}-crit`, tank.criticalThreshold],
+                      [`${tank.id}-high`, tank.highThreshold],
                     ]),
                   ));
+                  setThresholdValidationError(null);
                   setConfirmThresholdSave(false);
                 }}
                 className="flex-1 px-4 py-2 rounded-xl text-sm font-mono transition-colors"
@@ -378,14 +424,15 @@ export default function BuildingDetail({
                 No
               </button>
               <button
-                onClick={() => {
-                  saveThresholds();
+                onClick={async () => {
                   setConfirmThresholdSave(false);
+                  await saveThresholds();
                 }}
-                className="flex-1 px-4 py-2 rounded-xl text-sm font-mono font-bold text-white transition-all hover:opacity-90"
+                disabled={isSavingThresholds}
+                className="flex-1 px-4 py-2 rounded-xl text-sm font-mono font-bold text-white transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
                 style={{ background: "linear-gradient(90deg, var(--accent-cyan), var(--accent-blue))" }}
               >
-                Yes, save
+                {isSavingThresholds ? "Saving..." : "Yes, save"}
               </button>
             </div>
           </div>
@@ -412,17 +459,18 @@ export default function BuildingDetail({
                 Cancel
               </button>
               <button
-                onClick={() => {
+                onClick={async () => {
                   if (confirmValve) {
                     const valve = building.valves.find((item) => item.id === confirmValve);
-                    if (valve) onToggleValve(building.id, confirmValve, valve.status === "open" ? "closed" : "open");
+                    if (valve) await onToggleValve(building.id, confirmValve, valve.status === "open" ? "closed" : "open");
                   }
                   setConfirmValve(null);
                 }}
-                className="flex-1 px-4 py-2 rounded-xl text-sm font-mono font-bold text-white transition-all hover:opacity-90"
+                disabled={isChangingValve}
+                className="flex-1 px-4 py-2 rounded-xl text-sm font-mono font-bold text-white transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
                 style={{ background: "linear-gradient(90deg, var(--accent-cyan), var(--accent-blue))" }}
               >
-                Confirm
+                {isChangingValve ? "Sending..." : "Confirm"}
               </button>
             </div>
           </div>
