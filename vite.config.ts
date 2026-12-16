@@ -16,17 +16,17 @@ export default defineConfig({
       "/api/get-state": {
         target: "https://server.manurobotics.com",
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, "/auto_logs_2/api"),
+        rewrite: (path) => path.replace(/^\/api\/get-state/, "/auto_logs_2/api/field-node/get-state"),
       },
       "/api/remote-change-threshold": {
         target: "https://server.manurobotics.com",
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, "/auto_logs_2/api"),
+        rewrite: (path) => path.replace(/^\/api/, "/auto_logs_2_remote/api"),
       },
       "/api/remote-state-change": {
         target: "https://server.manurobotics.com",
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, "/auto_logs_2/api"),
+        rewrite: (path) => path.replace(/^\/api/, "/auto_logs_2_remote/api"),
       },
     },
   },

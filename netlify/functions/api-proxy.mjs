@@ -1,13 +1,13 @@
 const ENDPOINTS = {
   "get-state": {
-    url: "https://server.manurobotics.com/auto_logs_2/api/get-state",
+    url: "https://server.manurobotics.com/auto_logs_2/api/field-node/get-state",
     body: JSON.stringify({ site_id: "MAJ101", building_id: "D", wing_id: "1" }),
   },
   "remote-change-threshold": {
-    url: "https://server.manurobotics.com/auto_logs_2/api/remote-change-threshold",
+    url: "https://server.manurobotics.com/auto_logs_2_remote/api/remote-change-threshold",
   },
   "remote-state-change": {
-    url: "https://server.manurobotics.com/auto_logs_2/api/remote-state-change",
+    url: "https://server.manurobotics.com/auto_logs_2_remote/api/remote-state-change",
   },
 };
 

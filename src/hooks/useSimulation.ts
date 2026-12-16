@@ -182,7 +182,11 @@ function readRemoteError(payload: unknown): string | null {
     if (messages.length > 0) return messages.join("; ");
   }
   const status: unknown = Reflect.get(payload, "status");
-  return typeof status === "string" && status.trim() ? `Server returned ${status}.` : null;
+  if (typeof status !== "string" || !status.trim()) return null;
+  if (status === "NOT-OK") {
+    return "The server rejected the change (NOT-OK). The field node may be offline or the command was not accepted; no changes were applied.";
+  }
+  return `Server returned ${status}.`;
 }
 
 async function postRemoteAction(url: string, body: Record<string, unknown>, fallbackError: string): Promise<void> {

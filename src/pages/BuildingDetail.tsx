@@ -404,7 +404,7 @@ export default function BuildingDetail({
           <div className="w-full max-w-sm mx-4 rounded-2xl p-6 alert-enter" style={{ background: "var(--bg-card)", border: "1px solid var(--border-strong)", boxShadow: "0 16px 48px var(--surface-shadow-strong)" }}>
             <h3 className="text-base font-semibold mb-2" style={{ color: "var(--text-primary)" }}>Save changes?</h3>
             <p className="text-sm mb-6" style={{ color: "var(--text-secondary)" }}>
-              Apply the updated tank thresholds?
+              {`Apply the updated tank thresholds for ${building.name}?`}
             </p>
             <div className="flex gap-3">
               <button
@@ -448,7 +448,7 @@ export default function BuildingDetail({
               <h3 className="text-base font-semibold" style={{ color: "var(--text-primary)" }}>Manual Override</h3>
             </div>
             <p className="text-sm mb-6" style={{ color: "var(--text-secondary)" }}>
-              {`Toggle valve override for "${building.valves.find((v) => v.id === confirmValve)?.name}"?`}
+              {`Toggle valve override for "${building.valves.find((v) => v.id === confirmValve)?.name}" in ${building.name}?`}
             </p>
             <div className="flex gap-3">
               <button
