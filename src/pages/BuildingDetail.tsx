@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, Circle, Sliders, AlertTriangle, CheckCircle2, AlertCircle } from "lucide-react";
+import { ArrowLeft, Circle, Sliders, AlertTriangle, CheckCircle2, AlertCircle, Lock } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from "recharts";
@@ -94,6 +94,8 @@ function generateHistory(tanks: Tank[], range: HistoryRange) {
   });
 }
 
+const CONFIRM_PIN = "1111";
+
 export default function BuildingDetail({
   building,
   role,
@@ -110,6 +112,13 @@ export default function BuildingDetail({
   const [confirmThresholdSave, setConfirmThresholdSave] = useState(false);
   const [thresholdValidationError, setThresholdValidationError] = useState<string | null>(null);
   const [historyRange, setHistoryRange] = useState<HistoryRange>("day");
+  const [pinAction, setPinAction] = useState<
+    | { type: "thresholds" }
+    | { type: "valve"; valveId: string; status: "open" | "closed" }
+    | null
+  >(null);
+  const [pinValue, setPinValue] = useState("");
+  const [pinError, setPinError] = useState<string | null>(null);
   const [thresholds, setThresholds] = useState<Record<string, number>>(() =>
     Object.fromEntries(
       building.tanks.flatMap((tank) => [
@@ -118,6 +127,33 @@ export default function BuildingDetail({
       ]),
     ),
   );
+
+  const openPinPrompt = (action: NonNullable<typeof pinAction>) => {
+    setPinValue("");
+    setPinError(null);
+    setPinAction(action);
+  };
+
+  const closePinPrompt = () => {
+    setPinAction(null);
+    setPinValue("");
+    setPinError(null);
+  };
+
+  const handlePinConfirm = async () => {
+    if (pinValue !== CONFIRM_PIN) {
+      setPinError("Incorrect PIN. Changes were not applied.");
+      return;
+    }
+    const action = pinAction;
+    closePinPrompt();
+    if (!action) return;
+    if (action.type === "thresholds") {
+      await saveThresholds();
+      return;
+    }
+    await onToggleValve(building.id, action.valveId, action.status);
+  };
 
   const installedTanks = useMemo(
     () =>
@@ -424,15 +460,79 @@ export default function BuildingDetail({
                 No
               </button>
               <button
-                onClick={async () => {
+                onClick={() => {
                   setConfirmThresholdSave(false);
-                  await saveThresholds();
+                  openPinPrompt({ type: "thresholds" });
                 }}
                 disabled={isSavingThresholds}
                 className="flex-1 px-4 py-2 rounded-xl text-sm font-mono font-bold text-white transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
                 style={{ background: "linear-gradient(90deg, var(--accent-cyan), var(--accent-blue))" }}
               >
                 {isSavingThresholds ? "Saving..." : "Yes, save"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isAdmin && pinAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: "rgba(30,58,138,0.15)", backdropFilter: "blur(4px)" }}>
+          <div className="w-full max-w-sm mx-4 rounded-2xl p-6 alert-enter" style={{ background: "var(--bg-card)", border: "1px solid var(--border-strong)", boxShadow: "0 16px 48px var(--surface-shadow-strong)" }}>
+            <div className="flex items-center gap-3 mb-4">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl" style={{ background: "var(--info-surface)", color: "var(--accent-cyan)" }}>
+                <Lock size={18} />
+              </div>
+              <div>
+                <h3 className="text-base font-semibold" style={{ color: "var(--text-primary)" }}>Enter 4-digit PIN</h3>
+                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                  {pinAction.type === "thresholds" ? "Confirm threshold changes" : "Confirm valve control action"}
+                </p>
+              </div>
+            </div>
+            <p className="text-sm mb-4" style={{ color: "var(--text-secondary)" }}>
+              Enter the 4-digit password to apply this change.
+            </p>
+            <input
+              type="password"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={4}
+              autoFocus
+              value={pinValue}
+              onChange={(e) => {
+                const next = e.target.value.replace(/\D/g, "").slice(0, 4);
+                setPinValue(next);
+                if (pinError) setPinError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && pinValue.length === 4 && !isSavingThresholds && !isChangingValve) {
+                  void handlePinConfirm();
+                }
+              }}
+              placeholder="••••"
+              className="w-full px-4 py-3 rounded-xl text-center text-lg font-mono tracking-[0.5em] outline-none"
+              style={{ background: "var(--bg-primary)", border: `1px solid ${pinError ? "var(--danger-border)" : "var(--border-strong)"}`, color: "var(--text-primary)" }}
+            />
+            {pinError && (
+              <div className="mt-2 flex items-center gap-1.5 text-xs font-mono" style={{ color: "var(--danger-text)" }}>
+                <AlertCircle size={13} /> {pinError}
+              </div>
+            )}
+            <div className="flex gap-3 mt-6">
+              <button
+                onClick={closePinPrompt}
+                className="flex-1 px-4 py-2 rounded-xl text-sm font-mono transition-colors"
+                style={{ background: "var(--bg-primary)", border: "1px solid var(--border-strong)", color: "var(--text-secondary)" }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => void handlePinConfirm()}
+                disabled={pinValue.length !== 4 || isSavingThresholds || isChangingValve}
+                className="flex-1 px-4 py-2 rounded-xl text-sm font-mono font-bold text-white transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                style={{ background: "linear-gradient(90deg, var(--accent-cyan), var(--accent-blue))" }}
+              >
+                Confirm
               </button>
             </div>
           </div>
@@ -459,10 +559,15 @@ export default function BuildingDetail({
                 Cancel
               </button>
               <button
-                onClick={async () => {
+                onClick={() => {
                   if (confirmValve) {
                     const valve = building.valves.find((item) => item.id === confirmValve);
-                    if (valve) await onToggleValve(building.id, confirmValve, valve.status === "open" ? "closed" : "open");
+                    if (valve) {
+                      const nextStatus = valve.status === "open" ? "closed" : "open";
+                      setConfirmValve(null);
+                      openPinPrompt({ type: "valve", valveId: confirmValve, status: nextStatus });
+                      return;
+                    }
                   }
                   setConfirmValve(null);
                 }}
