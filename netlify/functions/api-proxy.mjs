@@ -1,6 +1,6 @@
 const ENDPOINTS = {
   "get-state": {
-    url: "https://server.manurobotics.com/auto_logs_2/api/field-node/get-state",
+    url: "https://server.manurobotics.com/auto_logs_2/api/get-state",
     body: JSON.stringify({ site_id: "MAJ101", building_id: "D", wing_id: "1" }),
   },
   "remote-change-threshold": {

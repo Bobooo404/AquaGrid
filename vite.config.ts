@@ -16,7 +16,7 @@ export default defineConfig({
       "/api/get-state": {
         target: "https://server.manurobotics.com",
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/get-state/, "/auto_logs_2/api/field-node/get-state"),
+        rewrite: (path) => path.replace(/^\/api/, "/auto_logs_2/api"),
       },
       "/api/remote-change-threshold": {
         target: "https://server.manurobotics.com",
