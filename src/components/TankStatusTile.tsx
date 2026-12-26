@@ -108,7 +108,9 @@ export default function TankStatusTile({ type, data, flowEnabled = false, exactL
   const meta = TANK_STATUS_META[data.status];
   const level = data.levelPercentage;
   const installed = data.installationStatus === "installed" && level !== null;
-  const tankAnimationLevel = installed
+  const isClosed = data.valve.status === "closed";
+  const showLevelValue = installed && !isClosed;
+  const tankAnimationLevel = showLevelValue
     ? flowEnabled || exactLevel
       ? level
       : level <= 20
@@ -184,8 +186,9 @@ export default function TankStatusTile({ type, data, flowEnabled = false, exactL
               thresholds={installed ? data.thresholds : null}
               flowActive={flowEnabled && installed && data.valve.status === "open"}
               ariaLabel={`${data.name} tank ${
-                installed ? `${Math.round(level)} percent full` : meta.label
+                showLevelValue ? `${Math.round(level)} percent full` : installed && isClosed ? "closed" : meta.label
               }`}
+              showLevelText={showLevelValue}
             />
 
           </div>
@@ -262,7 +265,7 @@ export default function TankStatusTile({ type, data, flowEnabled = false, exactL
           <div className="grid grid-cols-4 gap-1.5 max-sm:grid-cols-2">
             <ThresholdChip
               label="Level"
-              value={showThresholdValues && level !== null ? `${Math.round(level)}%` : "-"}
+              value={showLevelValue && level !== null ? `${Math.round(level)}%` : "-"}
               color={meta.color}
               background={meta.surface}
               border={meta.border}

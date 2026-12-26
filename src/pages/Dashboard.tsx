@@ -181,23 +181,31 @@ function BuildingCard({ building, onSelect }: { building: Building; onSelect: ()
 
       {/* Tanks */}
       <div className="grid grid-cols-3 gap-3 mb-5 rounded-xl p-3 tank-bank">
-        {statusTanks.map((tank) => (
-          <TankVisual
-            key={tank.id}
-            level={tank.currentLevel}
-            capacity={tank.capacity}
-            name={tank.name}
-            type={tank.type}
-            size="md"
-            installationStatus={tank.installationStatus}
-            flowActive={
-              building.name === "Building D1" &&
-              tank.name.trim().toLowerCase() === "flushing" &&
-              flushingValveOpen
-            }
-            exactLevel={building.stateApiControlled === true}
-          />
-        ))}
+        {statusTanks.map((tank) => {
+          const tankLabel = tank.name.replace(/\s+tank$/i, "").trim().toLowerCase();
+          const matchingValve = building.valves.find(
+            (valve) => valve.name.replace(/\s+valve$/i, "").trim().toLowerCase() === tankLabel,
+          );
+          const tankIsClosed = matchingValve?.status === "closed";
+          return (
+            <TankVisual
+              key={tank.id}
+              level={tank.currentLevel}
+              capacity={tank.capacity}
+              name={tank.name}
+              type={tank.type}
+              size="md"
+              installationStatus={tank.installationStatus}
+              flowActive={
+                building.name === "Building D1" &&
+                tank.name.trim().toLowerCase() === "flushing" &&
+                flushingValveOpen
+              }
+              exactLevel={building.stateApiControlled === true}
+              showLevelText={!tankIsClosed}
+            />
+          );
+        })}
       </div>
 
         {/* Valve and pipeline status legend */}

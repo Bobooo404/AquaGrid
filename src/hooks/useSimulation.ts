@@ -184,7 +184,7 @@ function readRemoteError(payload: unknown): string | null {
   const status: unknown = Reflect.get(payload, "status");
   if (typeof status !== "string" || !status.trim()) return null;
   if (status === "NOT-OK") {
-    return "The server rejected the change (NOT-OK). The field node may be offline or the command was not accepted; no changes were applied.";
+    return "Field-node offline  No changes applied";
   }
   return `Server returned ${status}.`;
 }
@@ -329,6 +329,15 @@ export function useSimulation(selectedSite: string | null) {
       if (isMountedRef.current) setIsRefreshingState(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!selectedSite) return;
+    void refreshState();
+    const id = setInterval(() => {
+      void refreshState();
+    }, 30000);
+    return () => clearInterval(id);
+  }, [selectedSite, refreshState]);
 
   useEffect(() => {
     if (monitoredBuildings.length === 0) {

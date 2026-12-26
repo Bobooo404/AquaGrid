@@ -8,6 +8,7 @@ interface TankModelProps {
   thresholds?: { low: number; high: number } | null;
   ariaLabel?: string;
   flowActive?: boolean;
+  showLevelText?: boolean;
 }
 
 const VB_W = 168;
@@ -42,6 +43,7 @@ export default function TankModel({
   thresholds = null,
   ariaLabel,
   flowActive = false,
+  showLevelText = true,
 }: TankModelProps) {
   const raw = useId().replace(/:/g, "");
   const id = (name: string) => `t3d-${name}-${raw}`;
@@ -438,7 +440,7 @@ export default function TankModel({
       </g>
 
       {/* Level readout */}
-      {level !== null && (
+      {level !== null && showLevelText && (
         <text
           x={84}
           y={127}

@@ -11,6 +11,7 @@ interface TankVisualProps {
   installationStatus?: InstallationStatus;
   flowActive?: boolean;
   exactLevel?: boolean;
+  showLevelText?: boolean;
 }
 
 const sizeMap = {
@@ -28,10 +29,12 @@ export default function TankVisual({
   installationStatus = "installed",
   flowActive = false,
   exactLevel = false,
+  showLevelText = true,
 }: TankVisualProps) {
   const { w } = sizeMap[size];
   const isInstalled = installationStatus === "installed";
-  const tankAnimationLevel = isInstalled
+  const showLevelValue = isInstalled && showLevelText;
+  const tankAnimationLevel = showLevelValue
     ? exactLevel
       ? level
       : level <= 20
@@ -55,12 +58,15 @@ export default function TankVisual({
           width={w}
           flowActive={isInstalled && flowActive}
           ariaLabel={`${name} tank ${
-            isInstalled
+            showLevelValue
               ? `${Math.round(level)} percent full`
-              : installationStatus === "under-installation"
-                ? "under installation"
-                : "empty"
+              : isInstalled
+                ? "closed"
+                : installationStatus === "under-installation"
+                  ? "under installation"
+                  : "empty"
           }`}
+          showLevelText={showLevelValue}
         />
       </div>
       {showVolume && isInstalled && (

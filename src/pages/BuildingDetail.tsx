@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Circle, Sliders, AlertTriangle, CheckCircle2, AlertCircle, Lock } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
@@ -94,6 +94,8 @@ function generateHistory(tanks: Tank[], range: HistoryRange) {
   });
 }
 
+const tankCategory = (name: string) => name.replace(/\s+tank$/i, "").trim().toLowerCase();
+
 const CONFIRM_PIN = "1111";
 
 export default function BuildingDetail({
@@ -166,10 +168,52 @@ export default function BuildingDetail({
     building.tanks.find(
       (tank) => tank.name.toLowerCase() === valveName.replace(/\s+valve$/i, "").toLowerCase(),
     );
-  const history = useMemo(
-    () => generateHistory(installedTanks, historyRange),
-    [installedTanks, historyRange],
-  );
+  const [historySamples, setHistorySamples] = useState<Record<string, { t: number; level: number }[]>>({});
+
+  useEffect(() => {
+    if (installedTanks.length === 0) return;
+    const now = Date.now();
+    setHistorySamples((prev) => {
+      const next = { ...prev };
+      for (const tank of installedTanks) {
+        const key = tankCategory(tank.name) || tank.id;
+        const prevArr = next[key] ?? [];
+        const last = prevArr[prevArr.length - 1];
+        // record when level changes or first sample; also throttle to 30s
+        if (!last || last.level !== tank.currentLevel || now - last.t > 30000) {
+          const arr = [...prevArr, { t: now, level: tank.currentLevel }].slice(-400);
+          next[key] = arr;
+        }
+      }
+      return next;
+    });
+  }, [installedTanks]);
+
+  const history = useMemo(() => {
+    const config = getRangeConfig(historyRange);
+    const now = Date.now();
+    const start = now - (config.points - 1) * config.stepMs;
+    return Array.from({ length: config.points }, (_, i) => {
+      const timestamp = start + i * config.stepMs;
+      const point: Record<string, string | number> = {
+        time: formatRangeTime(historyRange, new Date(timestamp)),
+      };
+      for (const tank of installedTanks) {
+        const key = tankCategory(tank.name) || tank.id;
+        const samples = historySamples[key] ?? [];
+        // find latest sample at or before timestamp
+        let chosen: { t: number; level: number } | null = null;
+        for (let s = samples.length - 1; s >= 0; s--) {
+          if (samples[s].t <= timestamp) { chosen = samples[s]; break; }
+        }
+        // fallback to earliest sample after, or current level
+        if (!chosen) chosen = samples.find((s) => s.t >= timestamp) ?? null;
+        const level = chosen ? chosen.level : tank.currentLevel;
+        point[tank.id] = Number(Math.max(0, Math.min(100, level)).toPrecision(3));
+      }
+      return point;
+    });
+  }, [installedTanks, historyRange, historySamples]);
 
   const saveThresholds = async () => {
     const updates: TankThresholdUpdate[] = building.tanks.map((tank) => ({
