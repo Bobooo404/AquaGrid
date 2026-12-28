@@ -1,3 +1,5 @@
+const HISTORY_ENDPOINT_URL = process.env.API_GET_HISTORY_URL?.trim() || "";
+
 const ENDPOINTS = {
   "get-state": {
     url: "https://server.manurobotics.com/auto_logs_2/api/get-state",
@@ -9,6 +11,7 @@ const ENDPOINTS = {
   "remote-state-change": {
     url: "https://server.manurobotics.com/auto_logs_2_remote/api/remote-state-change",
   },
+  "get-history": HISTORY_ENDPOINT_URL ? { url: HISTORY_ENDPOINT_URL } : null,
 };
 
 export const handler = async (event) => {
@@ -21,9 +24,13 @@ export const handler = async (event) => {
   const target = Object.hasOwn(ENDPOINTS, endpoint) ? ENDPOINTS[endpoint] : null;
   if (!target) {
     return {
-      statusCode: 404,
+      statusCode: endpoint === "get-history" ? 501 : 404,
       headers,
-      body: JSON.stringify({ detail: "Unknown API endpoint." }),
+      body: JSON.stringify({
+        detail: endpoint === "get-history"
+          ? "History API endpoint is not configured. Set API_GET_HISTORY_URL to the exact backend history endpoint URL."
+          : "Unknown API endpoint.",
+      }),
     };
   }
 

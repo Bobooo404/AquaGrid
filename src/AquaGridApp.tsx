@@ -31,6 +31,8 @@ export default function AquaGridApp() {
     isRefreshingState,
     stateRefreshFeedback,
     lastStateUpdatedAt,
+    liveTankHistory,
+    tankHistoryStorageError,
     refreshState,
     isSavingThresholds,
     thresholdFeedback,
@@ -164,6 +166,12 @@ export default function AquaGridApp() {
                 thresholdFeedback={thresholdFeedback}
                 isChangingValve={isChangingValve}
                 valveFeedback={valveFeedback}
+                isRefreshingState={isRefreshingState}
+                stateRefreshFeedback={stateRefreshFeedback}
+                lastStateUpdatedAt={lastStateUpdatedAt}
+                onRefreshState={refreshState}
+                liveTankHistory={liveTankHistory}
+                tankHistoryStorageError={tankHistoryStorageError}
               />
             ) : (
               <Dashboard

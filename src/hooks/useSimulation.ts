@@ -1,6 +1,12 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { getBuildingStatus, getMonitoredBuildings, initialBuildings, generateAlerts, generateLogs } from "../data/mockData";
 import type { Building, BuildingStatus, Alert, LogEntry, Tank, TankThresholdUpdate } from "../data/mockData";
+import {
+  appendTankLevelSample,
+  emptyLocalTankHistory,
+  parseLocalTankHistory,
+  type LocalTankHistory,
+} from "../lib/liveTankHistory";
 
 function clamp(val: number, min: number, max: number) {
   return Math.min(max, Math.max(min, val));
@@ -60,6 +66,7 @@ const stateApiRequestBody = {
   building_id: "D",
   wing_id: "1",
 } as const;
+const liveHistoryStorageKey = "aquagrid.live-tank-levels.maj101-d-1.v1";
 const remoteApiLocation = {
   site_id: "MAJ101",
   bldg_id: "D",
@@ -72,6 +79,28 @@ const valveApiUrl = import.meta.env.PROD
   ? "/.netlify/functions/api-proxy?endpoint=remote-state-change"
   : "/api/remote-state-change";
 const d1SourceBuildingId = initialBuildings[0]?.id;
+
+function historyStorageError(action: string, error: unknown): string {
+  const detail = error instanceof Error && error.message
+    ? error.message
+    : "Browser storage is unavailable.";
+  return `Could not ${action} saved tank history: ${detail}`;
+}
+
+function loadLocalTankHistory(): { history: LocalTankHistory; error: string | null } {
+  try {
+    const serialized = window.localStorage.getItem(liveHistoryStorageKey);
+    return {
+      history: serialized ? parseLocalTankHistory(serialized) : emptyLocalTankHistory(),
+      error: null,
+    };
+  } catch (error) {
+    return {
+      history: emptyLocalTankHistory(),
+      error: historyStorageError("load", error),
+    };
+  }
+}
 
 type StateApiCategory = "flushing" | "domestic" | "drinking";
 type StateApiValveStatus = "open" | "closed";
@@ -235,6 +264,8 @@ export function useSimulation(selectedSite: string | null) {
   const [isRefreshingState, setIsRefreshingState] = useState(false);
   const [stateRefreshFeedback, setStateRefreshFeedback] = useState<StateRefreshFeedback | null>(null);
   const [lastStateUpdatedAt, setLastStateUpdatedAt] = useState<Date | null>(null);
+  const [tankHistoryState, setTankHistoryState] = useState(loadLocalTankHistory);
+  const tankHistoryRef = useRef(tankHistoryState.history);
   const [isSavingThresholds, setIsSavingThresholds] = useState(false);
   const [thresholdFeedback, setThresholdFeedback] = useState<StateRefreshFeedback | null>(null);
   const [isChangingValve, setIsChangingValve] = useState(false);
@@ -283,6 +314,32 @@ export function useSimulation(selectedSite: string | null) {
       if (!isMountedRef.current) return;
 
       const changedAt = new Date();
+      const nextTankHistory = appendTankLevelSample(tankHistoryRef.current, {
+        timestamp: changedAt.getTime(),
+        levels: {
+          flushing: readings.flushing.waterLevel,
+          domestic: readings.domestic.waterLevel,
+          drinking: readings.drinking.waterLevel,
+        },
+        valveStatus: {
+          flushing: readings.flushing.valveStatus.toUpperCase(),
+          domestic: readings.domestic.valveStatus.toUpperCase(),
+          drinking: readings.drinking.valveStatus.toUpperCase(),
+        },
+      });
+      if (nextTankHistory !== tankHistoryRef.current) {
+        tankHistoryRef.current = nextTankHistory;
+        try {
+          window.localStorage.setItem(liveHistoryStorageKey, JSON.stringify(nextTankHistory));
+          setTankHistoryState({ history: nextTankHistory, error: null });
+        } catch (error) {
+          setTankHistoryState({
+            history: nextTankHistory,
+            error: historyStorageError("save", error),
+          });
+        }
+      }
+
       setBuildings((previous) =>
         previous.map((building) => {
           if (building.id !== d1SourceBuildingId) return building;
@@ -640,6 +697,8 @@ export function useSimulation(selectedSite: string | null) {
     isRefreshingState,
     stateRefreshFeedback,
     lastStateUpdatedAt,
+    liveTankHistory: tankHistoryState.history,
+    tankHistoryStorageError: tankHistoryState.error,
     refreshState,
     isSavingThresholds,
     thresholdFeedback,

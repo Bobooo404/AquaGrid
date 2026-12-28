@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Circle, Sliders, AlertTriangle, CheckCircle2, AlertCircle, Lock } from "lucide-react";
+import { ArrowLeft, Circle, Sliders, AlertTriangle, CheckCircle2, AlertCircle, Lock, Loader2, RotateCw } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from "recharts";
 import {
   type Building,
-  type Tank,
   type TankThresholdUpdate,
 } from "../data/mockData";
 import type { Role } from "../auth/auth";
 import type { StateRefreshFeedback } from "../hooks/useSimulation";
+import { formatTimestamp, type TankKind } from "../data/tankStatus";
+import {
+  getTankHistoryForRange,
+  LIVE_HISTORY_RANGES,
+  type LiveHistoryRange,
+  type LocalTankHistory,
+} from "../lib/liveTankHistory";
 import TankGrid from "../components/TankGrid";
 
 interface BuildingDetailProps {
@@ -22,79 +28,66 @@ interface BuildingDetailProps {
   thresholdFeedback?: StateRefreshFeedback | null;
   isChangingValve?: boolean;
   valveFeedback?: StateRefreshFeedback | null;
+  isRefreshingState: boolean;
+  stateRefreshFeedback: StateRefreshFeedback | null;
+  lastStateUpdatedAt: Date | null;
+  onRefreshState: () => void;
+  liveTankHistory: LocalTankHistory;
+  tankHistoryStorageError: string | null;
 }
 
-const tankSeriesColors = ["var(--accent-cyan)", "#10b981", "#f59e0b", "#8b5cf6"];
-
-type HistoryRange = "30min" | "day" | "week" | "month" | "year";
-
-const HISTORY_RANGES: {
-  key: HistoryRange;
+interface LiveHistoryPoint {
+  timestamp: number;
   label: string;
-  period: string;
-  points: number;
-  stepMs: number;
-  spread: number;
-  slope: number;
-}[] = [
-  { key: "30min", label: "30 Min", period: "Last 30 min", points: 30, stepMs: 60_000, spread: 20, slope: 0.3 },
-  { key: "day", label: "Day", period: "Last Day", points: 24, stepMs: 3_600_000, spread: 24, slope: 0.8 },
-  { key: "week", label: "Week", period: "Last Week", points: 7, stepMs: 86_400_000, spread: 30, slope: 1.5 },
-  { key: "month", label: "Month", period: "Last Month", points: 30, stepMs: 86_400_000, spread: 34, slope: 0.7 },
-  { key: "year", label: "Year", period: "Last Year", points: 12, stepMs: 2_629_800_000, spread: 40, slope: 1.2 },
+  flushing: number;
+  domestic: number;
+  drinking: number;
+  valveStatus: Record<TankKind, string>;
+  dataLabel: string;
+}
+
+const LIVE_TANKS: { kind: TankKind; label: string; color: string }[] = [
+  { kind: "flushing", label: "Flushing", color: "#8b5cf6" },
+  { kind: "domestic", label: "Domestic", color: "var(--accent-cyan)" },
+  { kind: "drinking", label: "Drinking", color: "#10b981" },
 ];
 
-const getRangeConfig = (key: HistoryRange) => HISTORY_RANGES.find((range) => range.key === key) ?? HISTORY_RANGES[1];
-
-const hashString = (value: string) => {
-  let hash = 2166136261;
-  for (let i = 0; i < value.length; i += 1) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-};
-
-const seededRandom = (seed: number) => {
-  let state = seed;
-  return () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state / 4294967296;
-  };
-};
-
-const formatRangeTime = (range: HistoryRange, date: Date) => {
-  if (range === "30min" || range === "day") {
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  }
-  if (range === "week") return date.toLocaleDateString([], { weekday: "short" });
-  if (range === "month") return date.toLocaleDateString([], { day: "2-digit", month: "short" });
-  return date.toLocaleDateString([], { month: "short" });
-};
-
-function generateHistory(tanks: Tank[], range: HistoryRange) {
-  const config = getRangeConfig(range);
-  const now = Date.now();
-  return Array.from({ length: config.points }, (_, i) => {
-    const timestamp = now - (config.points - 1 - i) * config.stepMs;
-    const point: Record<string, string | number> = {
-      time: formatRangeTime(range, new Date(timestamp)),
-    };
-    tanks.forEach((tank, index) => {
-      const random = seededRandom(hashString(`${tank.id}|${range}|${i}`));
-      const trend = (i - (config.points - 1)) * config.slope * (index % 2 === 0 ? 1 : -1);
-      const spread = Math.max(4, config.spread - index * 4);
-      const level = Math.max(
-        0,
-        Math.min(100, tank.currentLevel + trend + (random() - 0.5) * spread),
-      );
-      point[tank.id] = Number(level.toPrecision(3));
-    });
-    return point;
-  });
+interface LiveHistoryTooltipProps {
+  active?: boolean;
+  payload?: { payload?: LiveHistoryPoint }[];
 }
 
-const tankCategory = (name: string) => name.replace(/\s+tank$/i, "").trim().toLowerCase();
+function LiveHistoryTooltip({ active, payload }: LiveHistoryTooltipProps) {
+  if (!active || !payload?.length) return null;
+  const sample = payload[0]?.payload;
+  if (!sample) return null;
+
+  return (
+    <div
+      className="rounded-xl px-3 py-2 text-xs font-mono"
+      style={{
+        background: "var(--bg-card)",
+        border: "1px solid var(--border-strong)",
+        boxShadow: "0 8px 24px var(--surface-shadow)",
+      }}
+    >
+      <div className="font-semibold" style={{ color: "var(--text-secondary)" }}>
+        {sample.label}
+      </div>
+      <div className="mt-0.5 text-[10px]" style={{ color: "var(--text-muted)" }}>
+        {sample.dataLabel}
+      </div>
+      {LIVE_TANKS.map((tank) => (
+        <div key={tank.kind} className="mt-1.5 flex items-center justify-between gap-4">
+          <span style={{ color: tank.color }}>{tank.label}</span>
+          <strong style={{ color: "var(--text-primary)" }}>
+            {sample[tank.kind]}% · {sample.valveStatus[tank.kind]}
+          </strong>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const CONFIRM_PIN = "1111";
 
@@ -108,12 +101,19 @@ export default function BuildingDetail({
   thresholdFeedback = null,
   isChangingValve = false,
   valveFeedback = null,
+  isRefreshingState,
+  stateRefreshFeedback,
+  lastStateUpdatedAt,
+  onRefreshState,
+  liveTankHistory,
+  tankHistoryStorageError,
 }: BuildingDetailProps) {
   const isAdmin = role === "admin";
   const [confirmValve, setConfirmValve] = useState<string | null>(null);
   const [confirmThresholdSave, setConfirmThresholdSave] = useState(false);
   const [thresholdValidationError, setThresholdValidationError] = useState<string | null>(null);
-  const [historyRange, setHistoryRange] = useState<HistoryRange>("day");
+  const [historyRange, setHistoryRange] = useState<LiveHistoryRange>("30m");
+  const [historyNow, setHistoryNow] = useState(() => Date.now());
   const [pinAction, setPinAction] = useState<
     | { type: "thresholds" }
     | { type: "valve"; valveId: string; status: "open" | "closed" }
@@ -157,63 +157,32 @@ export default function BuildingDetail({
     await onToggleValve(building.id, action.valveId, action.status);
   };
 
-  const installedTanks = useMemo(
-    () =>
-      building.tanks.filter(
-        (tank) => !tank.installationStatus || tank.installationStatus === "installed",
-      ),
-    [building.tanks],
-  );
   const tankForValve = (valveName: string) =>
     building.tanks.find(
       (tank) => tank.name.toLowerCase() === valveName.replace(/\s+valve$/i, "").toLowerCase(),
     );
-  const [historySamples, setHistorySamples] = useState<Record<string, { t: number; level: number }[]>>({});
-
   useEffect(() => {
-    if (installedTanks.length === 0) return;
-    const now = Date.now();
-    setHistorySamples((prev) => {
-      const next = { ...prev };
-      for (const tank of installedTanks) {
-        const key = tankCategory(tank.name) || tank.id;
-        const prevArr = next[key] ?? [];
-        const last = prevArr[prevArr.length - 1];
-        // record when level changes or first sample; also throttle to 30s
-        if (!last || last.level !== tank.currentLevel || now - last.t > 30000) {
-          const arr = [...prevArr, { t: now, level: tank.currentLevel }].slice(-400);
-          next[key] = arr;
-        }
-      }
-      return next;
-    });
-  }, [installedTanks]);
+    const interval = window.setInterval(() => setHistoryNow(Date.now()), 30_000);
+    return () => window.clearInterval(interval);
+  }, []);
 
-  const history = useMemo(() => {
-    const config = getRangeConfig(historyRange);
-    const now = Date.now();
-    const start = now - (config.points - 1) * config.stepMs;
-    return Array.from({ length: config.points }, (_, i) => {
-      const timestamp = start + i * config.stepMs;
-      const point: Record<string, string | number> = {
-        time: formatRangeTime(historyRange, new Date(timestamp)),
-      };
-      for (const tank of installedTanks) {
-        const key = tankCategory(tank.name) || tank.id;
-        const samples = historySamples[key] ?? [];
-        // find latest sample at or before timestamp
-        let chosen: { t: number; level: number } | null = null;
-        for (let s = samples.length - 1; s >= 0; s--) {
-          if (samples[s].t <= timestamp) { chosen = samples[s]; break; }
-        }
-        // fallback to earliest sample after, or current level
-        if (!chosen) chosen = samples.find((s) => s.t >= timestamp) ?? null;
-        const level = chosen ? chosen.level : tank.currentLevel;
-        point[tank.id] = Number(Math.max(0, Math.min(100, level)).toPrecision(3));
-      }
-      return point;
-    });
-  }, [installedTanks, historyRange, historySamples]);
+  const isLiveApiBuilding = building.name === "Building D1";
+  const selectedHistoryRange = LIVE_HISTORY_RANGES.find((range) => range.value === historyRange)
+    ?? LIVE_HISTORY_RANGES[0];
+  const liveHistory = useMemo<LiveHistoryPoint[]>(
+    () => isLiveApiBuilding
+      ? getTankHistoryForRange(liveTankHistory, historyRange, historyNow).map((sample) => ({
+          timestamp: sample.timestamp,
+          label: formatTimestamp(new Date(sample.timestamp)),
+          flushing: sample.levels.flushing,
+          domestic: sample.levels.domestic,
+          drinking: sample.levels.drinking,
+          valveStatus: sample.valveStatus,
+          dataLabel: historyRange === "30m" ? "get-state sample" : selectedHistoryRange.resolution,
+        }))
+      : [],
+    [historyNow, historyRange, isLiveApiBuilding, liveTankHistory, selectedHistoryRange.resolution],
+  );
 
   const saveThresholds = async () => {
     const updates: TankThresholdUpdate[] = building.tanks.map((tank) => ({
@@ -358,66 +327,111 @@ export default function BuildingDetail({
 
       {isAdmin && (
       <div className="flex flex-col gap-6">
-        {/* Tank Level History - stretched full width */}
-        {installedTanks.length > 0 && (
+        {/* Live level samples from successful get-state responses */}
         <div className="order-2 rounded-2xl p-5" style={cardStyle}>
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
               <h2 className="text-xs font-mono uppercase tracking-widest" style={{ color: "var(--text-muted)" }}>
-                Tank Level History
+                Live Tank Levels
               </h2>
               <p className="mt-0.5 text-[10px] font-mono uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
-                {getRangeConfig(historyRange).period}
+                {liveHistory.length} points · {selectedHistoryRange.resolution} · {selectedHistoryRange.label} · saved in this browser
+              </p>
+              <p className="mt-0.5 text-[10px] font-mono" style={{ color: "var(--text-muted)" }}>
+                {building.name}
+                {isLiveApiBuilding && ` · ${lastStateUpdatedAt ? `Last API update ${formatTimestamp(lastStateUpdatedAt)}` : "No successful API update yet"}`}
               </p>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {HISTORY_RANGES.map((range) => {
-                const isActive = range.key === historyRange;
-                return (
-                  <button
-                    key={range.key}
-                    onClick={() => setHistoryRange(range.key)}
-                    className="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider transition-colors"
-                    style={{
-                      background: isActive ? "var(--info-surface)" : "var(--bg-subtle)",
-                      color: isActive ? "var(--accent-cyan)" : "var(--text-muted)",
-                      border: `1px solid ${isActive ? "var(--accent-cyan)" : "var(--border-strong)"}`,
-                      cursor: "pointer",
-                    }}
-                  >
-                    {range.label}
-                  </button>
-                );
-              })}
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+                Range
+                <select
+                  value={historyRange}
+                  onChange={(event) => {
+                    const range = LIVE_HISTORY_RANGES.find((option) => option.value === event.target.value);
+                    if (range) setHistoryRange(range.value);
+                  }}
+                  aria-label="Tank graph time range"
+                  className="rounded-lg px-2.5 py-1.5 text-[11px] font-mono outline-none"
+                  style={{ background: "var(--bg-subtle)", border: "1px solid var(--border-strong)", color: "var(--text-primary)" }}
+                >
+                  {LIVE_HISTORY_RANGES.map((range) => (
+                    <option key={range.value} value={range.value}>{range.label}</option>
+                  ))}
+                </select>
+              </label>
+              {isLiveApiBuilding && (
+                <button
+                  type="button"
+                  onClick={onRefreshState}
+                  disabled={isRefreshingState}
+                  className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[10px] font-mono font-bold uppercase tracking-wider disabled:cursor-not-allowed disabled:opacity-50"
+                  style={{ background: "var(--info-surface)", color: "var(--accent-cyan)", border: "1px solid var(--accent-cyan)" }}
+                >
+                  {isRefreshingState ? <Loader2 size={12} className="animate-spin" /> : <RotateCw size={12} />}
+                  Refresh
+                </button>
+              )}
             </div>
           </div>
-          <ResponsiveContainer width="100%" height={220}>
-            <LineChart data={history}>
-              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-              <XAxis dataKey="time" tick={{ fill: "var(--text-muted)", fontSize: 10, fontFamily: "monospace" }} interval="preserveStartEnd" minTickGap={12} axisLine={{ stroke: "var(--border)" }} tickLine={false} />
-              <YAxis width={42} domain={[0, 80]} ticks={[0, 20, 40, 60, 80]} tick={{ fill: "var(--text-muted)", fontSize: 10, fontFamily: "monospace" }} axisLine={{ stroke: "var(--border)" }} tickLine={false} tickFormatter={(v) => `${v}%`} />
-              <Tooltip contentStyle={{ background: "var(--bg-card)", border: "1px solid var(--border-strong)", borderRadius: 12, fontSize: 12 }} labelStyle={{ color: "var(--text-secondary)", fontFamily: "monospace" }} />
-              <Legend wrapperStyle={{ fontSize: 11, fontFamily: "monospace" }} />
-              {installedTanks.map((tank, index) => (
-                <Line
-                  key={tank.id}
-                  type="monotone"
-                  dataKey={tank.id}
-                  stroke={tankSeriesColors[index % tankSeriesColors.length]}
-                  strokeWidth={2}
-                  dot={false}
-                  name={`${tank.name} %`}
-                />
-              ))}
-            </LineChart>
-          </ResponsiveContainer>
+
+          {isLiveApiBuilding && tankHistoryStorageError && (
+            <div
+              role="alert"
+              className="mb-3 flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-mono"
+              style={{ background: "var(--warning-surface)", color: "var(--warning-text)", border: "1px solid var(--warning-border)" }}
+            >
+              <AlertCircle size={14} />
+              {tankHistoryStorageError} Current readings remain available for this session.
+            </div>
+          )}
+
+          {isLiveApiBuilding && stateRefreshFeedback?.type === "error" && (
+            <div
+              role="alert"
+              className="mb-3 flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-mono"
+              style={{ background: "var(--danger-surface)", color: "var(--danger-text)", border: "1px solid var(--danger-border)" }}
+            >
+              <AlertCircle size={14} />
+              {stateRefreshFeedback.message}
+              {liveHistory.length > 0 && " Showing previously saved samples."}
+            </div>
+          )}
+
+          {liveHistory.length === 0 && (
+            <div className="flex h-[220px] items-center justify-center text-center text-xs font-mono" style={{ color: "var(--text-muted)" }}>
+              {isLiveApiBuilding
+                ? `No saved readings for ${selectedHistoryRange.label.toLowerCase()} yet. Readings accumulate while the app is open; get-state cannot backfill older history.`
+                : "No live get-state readings are mapped to this building. The live tank API currently feeds Building D1."}
+            </div>
+          )}
+
+          {liveHistory.length > 0 && (
+            <ResponsiveContainer width="100%" height={220}>
+              <LineChart data={liveHistory}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 10, fontFamily: "monospace" }} interval="preserveStartEnd" minTickGap={12} axisLine={{ stroke: "var(--border)" }} tickLine={false} />
+                <YAxis width={42} domain={[0, 100]} ticks={[0, 20, 40, 60, 80, 100]} tick={{ fill: "var(--text-muted)", fontSize: 10, fontFamily: "monospace" }} axisLine={{ stroke: "var(--border)" }} tickLine={false} tickFormatter={(v) => `${v}%`} />
+                <Tooltip content={<LiveHistoryTooltip />} cursor={{ stroke: "var(--accent-cyan)", strokeDasharray: "3 3" }} />
+                <Legend wrapperStyle={{ fontSize: 11, fontFamily: "monospace" }} />
+                {LIVE_TANKS.map((tank) => (
+                  <Line
+                    key={tank.kind}
+                    type="linear"
+                    dataKey={tank.kind}
+                    stroke={tank.color}
+                    strokeWidth={2}
+                    dot={{ r: 3, fill: tank.color, strokeWidth: 0 }}
+                    activeDot={{ r: 5, fill: tank.color, stroke: "var(--bg-card)", strokeWidth: 2 }}
+                    name={`${tank.label} Water Level (%)`}
+                    isAnimationActive={false}
+                    connectNulls={false}
+                  />
+                ))}
+              </LineChart>
+            </ResponsiveContainer>
+          )}
         </div>
-        )}
-        {installedTanks.length === 0 && (
-          <div className="order-2 rounded-2xl p-5 text-sm" style={{ ...cardStyle, color: "var(--text-muted)" }}>
-            Tank history is unavailable because no tanks are installed in this building.
-          </div>
-        )}
 
         {/* Thresholds */}
         <div className="order-1 min-w-0 rounded-2xl p-4 sm:p-5" style={cardStyle}>
