@@ -163,10 +163,8 @@ export default function App() {
                 thresholdFeedback={thresholdFeedback}
                 isChangingValve={isChangingValve}
                 valveFeedback={valveFeedback}
-                isRefreshingState={isRefreshingState}
                 stateRefreshFeedback={stateRefreshFeedback}
                 lastStateUpdatedAt={lastStateUpdatedAt}
-                onRefreshState={refreshState}
                 liveTankHistory={liveTankHistory}
                 tankHistoryStorageError={tankHistoryStorageError}
               />

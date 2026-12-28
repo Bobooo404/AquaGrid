@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Circle, Sliders, AlertTriangle, CheckCircle2, AlertCircle, Lock, Loader2, RotateCw } from "lucide-react";
+import { ArrowLeft, Circle, Sliders, AlertTriangle, CheckCircle2, AlertCircle, Lock, ChevronDown } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from "recharts";
@@ -28,10 +28,8 @@ interface BuildingDetailProps {
   thresholdFeedback?: StateRefreshFeedback | null;
   isChangingValve?: boolean;
   valveFeedback?: StateRefreshFeedback | null;
-  isRefreshingState: boolean;
   stateRefreshFeedback: StateRefreshFeedback | null;
   lastStateUpdatedAt: Date | null;
-  onRefreshState: () => void;
   liveTankHistory: LocalTankHistory;
   tankHistoryStorageError: string | null;
 }
@@ -52,15 +50,30 @@ const LIVE_TANKS: { kind: TankKind; label: string; color: string }[] = [
   { kind: "drinking", label: "Drinking", color: "#10b981" },
 ];
 
+function formatHistoryAxisLabel(timestamp: number, range: LiveHistoryRange): string {
+  const date = new Date(timestamp);
+  const pad = (value: number) => String(value).padStart(2, "0");
+
+  if (range === "30m" || range === "day") {
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  if (range === "year") {
+    return date.toLocaleDateString("en-GB", { month: "short", year: "2-digit" });
+  }
+  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 interface LiveHistoryTooltipProps {
   active?: boolean;
-  payload?: { payload?: LiveHistoryPoint }[];
+  payload?: { dataKey?: string; value?: number; payload?: LiveHistoryPoint }[];
 }
 
 function LiveHistoryTooltip({ active, payload }: LiveHistoryTooltipProps) {
   if (!active || !payload?.length) return null;
-  const sample = payload[0]?.payload;
-  if (!sample) return null;
+  const point = payload[0];
+  const sample = point?.payload;
+  const tank = LIVE_TANKS.find((item) => item.kind === point?.dataKey);
+  if (!sample || !tank || typeof point.value !== "number") return null;
 
   return (
     <div
@@ -72,19 +85,15 @@ function LiveHistoryTooltip({ active, payload }: LiveHistoryTooltipProps) {
       }}
     >
       <div className="font-semibold" style={{ color: "var(--text-secondary)" }}>
-        {sample.label}
+        {formatTimestamp(new Date(sample.timestamp))}
       </div>
       <div className="mt-0.5 text-[10px]" style={{ color: "var(--text-muted)" }}>
         {sample.dataLabel}
       </div>
-      {LIVE_TANKS.map((tank) => (
-        <div key={tank.kind} className="mt-1.5 flex items-center justify-between gap-4">
-          <span style={{ color: tank.color }}>{tank.label}</span>
-          <strong style={{ color: "var(--text-primary)" }}>
-            {sample[tank.kind]}% · {sample.valveStatus[tank.kind]}
-          </strong>
-        </div>
-      ))}
+      <div className="mt-1.5 flex items-center justify-between gap-4">
+        <span style={{ color: tank.color }}>{tank.label}</span>
+        <strong style={{ color: "var(--text-primary)" }}>{point.value}%</strong>
+      </div>
     </div>
   );
 }
@@ -101,10 +110,8 @@ export default function BuildingDetail({
   thresholdFeedback = null,
   isChangingValve = false,
   valveFeedback = null,
-  isRefreshingState,
   stateRefreshFeedback,
   lastStateUpdatedAt,
-  onRefreshState,
   liveTankHistory,
   tankHistoryStorageError,
 }: BuildingDetailProps) {
@@ -113,6 +120,9 @@ export default function BuildingDetail({
   const [confirmThresholdSave, setConfirmThresholdSave] = useState(false);
   const [thresholdValidationError, setThresholdValidationError] = useState<string | null>(null);
   const [historyRange, setHistoryRange] = useState<LiveHistoryRange>("30m");
+  const [selectedTanks, setSelectedTanks] = useState<TankKind[]>(() =>
+    LIVE_TANKS.map((tank) => tank.kind),
+  );
   const [historyNow, setHistoryNow] = useState(() => Date.now());
   const [pinAction, setPinAction] = useState<
     | { type: "thresholds" }
@@ -161,6 +171,11 @@ export default function BuildingDetail({
     building.tanks.find(
       (tank) => tank.name.toLowerCase() === valveName.replace(/\s+valve$/i, "").toLowerCase(),
     );
+  const toggleTank = (kind: TankKind) => {
+    setSelectedTanks((current) =>
+      current.includes(kind) ? current.filter((tank) => tank !== kind) : [...current, kind],
+    );
+  };
   useEffect(() => {
     const interval = window.setInterval(() => setHistoryNow(Date.now()), 30_000);
     return () => window.clearInterval(interval);
@@ -173,7 +188,7 @@ export default function BuildingDetail({
     () => isLiveApiBuilding
       ? getTankHistoryForRange(liveTankHistory, historyRange, historyNow).map((sample) => ({
           timestamp: sample.timestamp,
-          label: formatTimestamp(new Date(sample.timestamp)),
+          label: formatHistoryAxisLabel(sample.timestamp, historyRange),
           flushing: sample.levels.flushing,
           domestic: sample.levels.domestic,
           drinking: sample.levels.drinking,
@@ -361,16 +376,35 @@ export default function BuildingDetail({
                 </select>
               </label>
               {isLiveApiBuilding && (
-                <button
-                  type="button"
-                  onClick={onRefreshState}
-                  disabled={isRefreshingState}
-                  className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[10px] font-mono font-bold uppercase tracking-wider disabled:cursor-not-allowed disabled:opacity-50"
-                  style={{ background: "var(--info-surface)", color: "var(--accent-cyan)", border: "1px solid var(--accent-cyan)" }}
-                >
-                  {isRefreshingState ? <Loader2 size={12} className="animate-spin" /> : <RotateCw size={12} />}
-                  Refresh
-                </button>
+                <details className="relative">
+                  <summary
+                    className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[10px] font-mono font-bold uppercase tracking-wider"
+                    style={{ background: "var(--info-surface)", color: "var(--accent-cyan)", border: "1px solid var(--accent-cyan)" }}
+                  >
+                    Tanks · {selectedTanks.length === LIVE_TANKS.length ? "All" : `${selectedTanks.length} selected`}
+                    <ChevronDown size={12} />
+                  </summary>
+                  <div
+                    className="absolute right-0 z-20 mt-2 min-w-40 rounded-xl p-2 shadow-lg"
+                    style={{ background: "var(--bg-card)", border: "1px solid var(--border-strong)" }}
+                  >
+                    {LIVE_TANKS.map((tank) => (
+                      <label
+                        key={tank.kind}
+                        className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--bg-card-hover)]"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedTanks.includes(tank.kind)}
+                          onChange={() => toggleTank(tank.kind)}
+                          style={{ accentColor: tank.color }}
+                        />
+                        {tank.label}
+                      </label>
+                    ))}
+                  </div>
+                </details>
               )}
             </div>
           </div>
@@ -406,15 +440,21 @@ export default function BuildingDetail({
             </div>
           )}
 
-          {liveHistory.length > 0 && (
+          {liveHistory.length > 0 && selectedTanks.length === 0 && (
+            <div className="flex h-[220px] items-center justify-center text-center text-xs font-mono" style={{ color: "var(--text-muted)" }}>
+              Select at least one tank to view its graph.
+            </div>
+          )}
+
+          {liveHistory.length > 0 && selectedTanks.length > 0 && (
             <ResponsiveContainer width="100%" height={220}>
               <LineChart data={liveHistory}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 10, fontFamily: "monospace" }} interval="preserveStartEnd" minTickGap={12} axisLine={{ stroke: "var(--border)" }} tickLine={false} />
+                <XAxis dataKey="label" tick={{ fill: "var(--text-muted)", fontSize: 10, fontFamily: "monospace" }} interval="preserveStartEnd" minTickGap={24} axisLine={{ stroke: "var(--border)" }} tickLine={false} />
                 <YAxis width={42} domain={[0, 100]} ticks={[0, 20, 40, 60, 80, 100]} tick={{ fill: "var(--text-muted)", fontSize: 10, fontFamily: "monospace" }} axisLine={{ stroke: "var(--border)" }} tickLine={false} tickFormatter={(v) => `${v}%`} />
-                <Tooltip content={<LiveHistoryTooltip />} cursor={{ stroke: "var(--accent-cyan)", strokeDasharray: "3 3" }} />
+                <Tooltip shared={false} content={<LiveHistoryTooltip />} cursor={{ stroke: "var(--accent-cyan)", strokeDasharray: "3 3" }} />
                 <Legend wrapperStyle={{ fontSize: 11, fontFamily: "monospace" }} />
-                {LIVE_TANKS.map((tank) => (
+                {LIVE_TANKS.filter((tank) => selectedTanks.includes(tank.kind)).map((tank) => (
                   <Line
                     key={tank.kind}
                     type="linear"
