@@ -7,6 +7,7 @@ import {
   parseLocalTankHistory,
   type LocalTankHistory,
 } from "../lib/liveTankHistory";
+import { reportActionError } from "../lib/errorReporter";
 
 function clamp(val: number, min: number, max: number) {
   return Math.min(max, Math.max(min, val));
@@ -253,6 +254,12 @@ function describeApiError(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+function httpStatusFromError(error: unknown): number | null {
+  if (!(error instanceof Error)) return null;
+  const match = error.message.match(/\bstatus (\d{3})\b/i);
+  return match ? Number(match[1]) : null;
+}
+
 export function useSimulation(selectedSite: string | null) {
   const [buildings, setBuildings] = useState<Building[]>(initialBuildings);
   const [alerts, setAlerts] = useState<Alert[]>(() => generateAlerts(initialBuildings));
@@ -376,6 +383,16 @@ export function useSimulation(selectedSite: string | null) {
     } catch (error) {
       if (!isMountedRef.current || (error instanceof DOMException && error.name === "AbortError")) return;
       console.error("Failed to refresh water state:", error);
+      reportActionError({
+        eventType: "device_communication",
+        severity: "high",
+        page: "dashboard",
+        action: "Refresh water state",
+        message: describeApiError(error, "Unable to refresh water levels and valve statuses."),
+        endpoint: stateApiUrl,
+        httpStatus: httpStatusFromError(error),
+        details: { backendError: error instanceof Error ? error.message : String(error) },
+      });
       setStateRefreshFeedback({
         type: "error",
         message: describeApiError(error, "Unable to refresh water levels and valve statuses."),
@@ -608,6 +625,15 @@ export function useSimulation(selectedSite: string | null) {
     } catch (error) {
       if (!isMountedRef.current) return;
       console.error("Failed to change valve state:", error);
+      reportActionError({
+        severity: "high",
+        page: "buildings",
+        action: "Change valve state",
+        message: describeApiError(error, "Unable to change valve state."),
+        endpoint: isLiveBuilding ? valveApiUrl : null,
+        httpStatus: httpStatusFromError(error),
+        details: { buildingId, valveId, backendError: error instanceof Error ? error.message : String(error) },
+      });
       setValveFeedback({
         type: "error",
         message: describeApiError(error, "Unable to change valve state."),
@@ -678,6 +704,15 @@ export function useSimulation(selectedSite: string | null) {
     } catch (error) {
       if (!isMountedRef.current) return;
       console.error("Failed to update thresholds:", error);
+      reportActionError({
+        severity: "high",
+        page: "buildings",
+        action: "Update tank thresholds",
+        message: describeApiError(error, "Unable to update thresholds."),
+        endpoint: isLiveBuilding ? thresholdApiUrl : null,
+        httpStatus: httpStatusFromError(error),
+        details: { buildingId, backendError: error instanceof Error ? error.message : String(error) },
+      });
       setThresholdFeedback({
         type: "error",
         message: describeApiError(error, "Unable to update thresholds."),

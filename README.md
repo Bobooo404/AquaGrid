@@ -32,4 +32,24 @@ If you are developing a production application, we recommend enabling type-aware
 }
 ```
 
+## Automated Error Reporting & Security Monitoring
+
+Server-side incident ingestion and alerting live in `netlify/functions/incident-report.mjs`
+(with shared logic in `netlify/functions/_lib/incident-core.mjs`). The frontend only sends
+sanitized metadata via `src/lib/errorReporter.ts`; it never sees email credentials or secrets.
+
+- **Recipient:** defaults to `production@manurobotics.com` (`ALERT_EMAIL_TO` override).
+- **Email delivery:** configure one server-side provider in the Netlify site env vars:
+  `RESEND_API_KEY` (preferred), or `SENDGRID_API_KEY`, or `MAILGUN_API_KEY` + `MAILGUN_DOMAIN`.
+  See `.env.example`. Without a provider key, incidents are logged and deliveries are queued
+  for retry on later invocations.
+- **Coverage:** frontend crashes/unhandled rejections, failed/timeout API requests, invalid
+  responses, device communication failures, upstream 5xx/504, repeated login failures,
+  suspicious sign-ins, excessive API requests, and unauthorized access patterns.
+- **Protection:** duplicate errors are grouped by fingerprint with attempt counts and email
+  cooldowns; critical/security threats send immediate alerts; failed emails retry with
+  exponential backoff; passwords, tokens, cookies and API secrets are always redacted.
+- **Incident records:** sanitized structured JSON lines are written to Netlify Function logs.
+
+
 See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.

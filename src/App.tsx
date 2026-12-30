@@ -10,6 +10,7 @@ import { useSimulation } from "./hooks/useSimulation";
 import Login from "./pages/Login";
 import { logout as clearSession, type AuthUser } from "./auth/auth";
 import { applyDisplayStatus } from "./data/mockData";
+import { setErrorReportingContext } from "./lib/errorReporter";
 
 type Page = "dashboard" | "buildings" | "alerts" | "logs" | "feedback";
 
@@ -47,6 +48,15 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("aquaflow-theme", darkMode ? "dark" : "light");
   }, [darkMode]);
+
+  useEffect(() => {
+    setErrorReportingContext({
+      accountId: user?.email ?? null,
+      page: currentPage === "buildings" && detailBuildingName
+        ? `buildings/${detailBuildingName}`
+        : currentPage,
+    });
+  }, [user, currentPage, detailBuildingName]);
 
   const handleViewBuilding = (id: string, name: string) => {
     setDetailBuildingId(id);

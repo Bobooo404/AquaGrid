@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Eye, EyeOff, Lock, Mail, ShieldCheck, Sun, Moon, ArrowRight } from "lucide-react";
 import { login, type AuthUser } from "../auth/auth";
+import { reportAuthEvent } from "../lib/errorReporter";
 
 interface LoginProps {
   darkMode: boolean;
@@ -35,9 +36,13 @@ export default function Login({ darkMode, onToggleDark, onLogin }: LoginProps) {
       const user = login(email, password);
       setLoading(false);
       if (!user) {
+        reportAuthEvent("auth_failure", email.trim(), {
+          message: "Sign-in attempt failed (invalid email or password)",
+        });
         setError("Invalid email or password.");
         return;
       }
+      reportAuthEvent("auth_success", user.email);
       onLogin(user);
     }, 350);
   };
