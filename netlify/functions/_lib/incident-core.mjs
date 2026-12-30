@@ -12,8 +12,6 @@
 
 import { createHash } from "node:crypto";
 
-export const PRODUCTION_ALERT_EMAIL = "production@manurobotics.com";
-
 const MAX_STRING = 1_500;
 const MAX_DETAILS_DEPTH = 4;
 const MAX_DETAILS_KEYS = 30;
@@ -52,16 +50,18 @@ const pendingDeliveries = new Map();
 const inFlightDeliveries = new Set();
 const emailTimestamps = [];
 const loginFailures = new Map();
+const strikeFailures = new Map();
 const knownDevices = new Map();
 const apiRequests = new Map();
 const unauthorizedEvents = new Map();
 let missingProviderWarningLogged = false;
 
 export function getAlertRecipient(env = process.env) {
-  const recipient = (env.ALERT_EMAIL_TO || PRODUCTION_ALERT_EMAIL).trim();
-  return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(recipient)
-    ? recipient
-    : PRODUCTION_ALERT_EMAIL;
+  const recipient = typeof env?.ALERT_EMAIL_TO === "string" ? env.ALERT_EMAIL_TO.trim() : "";
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(recipient)) {
+    throw new Error("ALERT_EMAIL_TO must be configured with a valid email address.");
+  }
+  return recipient;
 }
 
 function getConfiguredSecrets(env = process.env) {
@@ -203,9 +203,38 @@ function bumpSeverity(current, minimum) {
   return SEVERITY_RANK[minimum] > SEVERITY_RANK[current] ? minimum : current;
 }
 
+function recordStrike(key, now) {
+  const entries = (strikeFailures.get(key) || []).filter((ts) => now - ts <= DEDUPE_WINDOW_MS);
+  entries.push(now);
+  strikeFailures.set(key, entries);
+  if (strikeFailures.size > 1000) {
+    const oldest = strikeFailures.keys().next().value;
+    strikeFailures.delete(oldest);
+  }
+  return entries.length;
+}
+
+function isThresholdOrValveAction(incident) {
+  return incident.category === "confirmation_pin_failure" ||
+    /threshold|valve/i.test(String(incident.action || ""));
+}
+
+function classifyThreeStrike(incident) {
+  if (incident.eventType === "auth_failure") return "login";
+  // Threshold and valve errors alert on the very first occurrence instead of waiting for 3 strikes.
+  if (isThresholdOrValveAction(incident)) return null;
+  if (incident.eventType === "device_communication" || incident.category === "device_communication" ||
+      incident.category === "repeated_device_failures") {
+    return "device_control";
+  }
+  return null;
+}
+
 function applySecurityRules(incident, accountKey, ipHash, now) {
   const signals = [];
   let severity = incident.severity;
+  const strikeGroup = classifyThreeStrike(incident);
+  let strikeCount = 0;
 
   if (incident.eventType === "auth_failure") {
     const byAccount = loginFailures.get(accountKey) || [];
@@ -216,15 +245,15 @@ function applySecurityRules(incident, accountKey, ipHash, now) {
     loginFailures.set(`ip:${ipHash}`, byIp.filter((ts) => now - ts <= 10 * 60 * 1000));
     const accountCount = loginFailures.get(accountKey).length;
     const ipCount = loginFailures.get(`ip:${ipHash}`).length;
-    if (accountCount >= 5 || ipCount >= 8) {
+    // 3-strike login rule: alert immediately on the 3rd failure for an account or source.
+    // Failures 1 and 2 are recorded silently to avoid email spam.
+    strikeCount = Math.max(accountCount, ipCount);
+    if (strikeCount >= 3) {
       severity = bumpSeverity(severity, "critical");
       signals.push(`Repeated login failures (account: ${accountCount}, source: ${ipCount} in 10 min)`);
       incident.category = "repeated_login_failures";
       incident.immediate = true;
-    } else if (accountCount >= 3 || ipCount >= 5) {
-      severity = bumpSeverity(severity, "high");
-      signals.push(`Multiple login failures (account: ${accountCount}, source: ${ipCount} in 10 min)`);
-      incident.category = "repeated_login_failures";
+      incident.attempts = Math.max(incident.attempts, strikeCount);
     }
   }
 
@@ -291,9 +320,22 @@ function applySecurityRules(incident, accountKey, ipHash, now) {
     incident.immediate = true;
   }
 
+  // Non-threshold/valve device failures follow the same 3-strike rule.
+  if (!incident.immediate && strikeGroup === "device_control") {
+    const key = [strikeGroup, hashIdentifier(accountKey), ipHash, incident.action, normalizeMessage(incident.message)].join("|");
+    strikeCount = recordStrike(key, now);
+    if (strikeCount >= 3) {
+      severity = bumpSeverity(severity, "critical");
+      signals.push(`Repeated field-device communication failures (${strikeCount} in 10 min)`);
+      incident.category = "repeated_device_failures";
+      incident.immediate = true;
+      incident.attempts = Math.max(incident.attempts, strikeCount);
+    }
+  }
+
   incident.severity = severity;
   incident.securitySignals = signals;
-  return incident;
+  return { strikeGroup, strikeCount };
 }
 
 function canSendEmailNow(now) {
@@ -365,10 +407,29 @@ export function buildEmailContent(incident, env = process.env) {
 }
 
 function providerConfig(env = process.env) {
+  // Diagnostic: log which provider keys are present (never log values)
+  const availableKeys = Object.keys(env || {}).filter((k) =>
+    /^(RESEND_API_KEY|SENDGRID_API_KEY|MAILGUN_API_KEY|MAILGUN_DOMAIN|EMAILJS_SERVICE_ID|EMAILJS_TEMPLATE_ID|EMAILJS_PUBLIC_KEY|EMAILJS_PRIVATE_KEY|EMAILJS_ACCESS_TOKEN)$/i.test(k)
+  );
+  if (availableKeys.length > 0) {
+    console.info("[AquaGridIncident] Provider env vars present:", availableKeys.join(", "));
+  } else {
+    console.warn("[AquaGridIncident] No email provider env vars detected in process.env");
+  }
+
   if (env.RESEND_API_KEY) return { provider: "resend", apiKey: env.RESEND_API_KEY };
   if (env.SENDGRID_API_KEY) return { provider: "sendgrid", apiKey: env.SENDGRID_API_KEY };
   if (env.MAILGUN_API_KEY && env.MAILGUN_DOMAIN) {
     return { provider: "mailgun", apiKey: env.MAILGUN_API_KEY, domain: env.MAILGUN_DOMAIN };
+  }
+  if (env.EMAILJS_SERVICE_ID && env.EMAILJS_TEMPLATE_ID && env.EMAILJS_PUBLIC_KEY) {
+    return {
+      provider: "emailjs",
+      serviceId: env.EMAILJS_SERVICE_ID,
+      templateId: env.EMAILJS_TEMPLATE_ID,
+      publicKey: env.EMAILJS_PUBLIC_KEY,
+      privateKey: env.EMAILJS_PRIVATE_KEY || env.EMAILJS_ACCESS_TOKEN || "",
+    };
   }
   return null;
 }
@@ -378,9 +439,9 @@ export async function sendAlertEmail(content, env = process.env, fetchImpl = glo
   if (!config) {
     if (!missingProviderWarningLogged) {
       missingProviderWarningLogged = true;
-      console.warn("[AquaGridIncident] Alert email queued: configure RESEND_API_KEY, SENDGRID_API_KEY, or MAILGUN_API_KEY + MAILGUN_DOMAIN on the Netlify site to enable delivery.");
+      console.warn("[AquaGridIncident] Alert email queued: configure RESEND_API_KEY, SENDGRID_API_KEY, MAILGUN_API_KEY+MAILGUN_DOMAIN, or EMAILJS_SERVICE_ID+EMAILJS_TEMPLATE_ID+EMAILJS_PUBLIC_KEY (+EMAILJS_PRIVATE_KEY) on the Netlify site to enable delivery.");
     }
-    return { ok: false, error: "No email provider configured", notConfigured: true };
+    return { ok: false, error: "No email provider configured", notConfigured: true, emailSent: false, emailQueued: false };
   }
 
   let url;
@@ -415,6 +476,28 @@ export async function sendAlertEmail(content, env = process.env, fetchImpl = glo
         content: [{ type: "text/plain", value: content.text }],
       }),
     };
+  } else if (config.provider === "emailjs") {
+    url = "https://api.emailjs.com/api/v1.0/email/send";
+    const payload = {
+      service_id: config.serviceId,
+      template_id: config.templateId,
+      user_id: config.publicKey,
+      accessToken: config.privateKey || undefined,
+      template_params: {
+        to_email: content.to,
+        to_name: "AquaGrid Monitoring",
+        from_name: content.from,
+        subject: content.subject,
+        message: content.text,
+      },
+    };
+    options = {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    };
   } else {
     url = `https://api.mailgun.net/v3/${encodeURIComponent(config.domain)}/messages`;
     const form = new URLSearchParams();
@@ -436,9 +519,21 @@ export async function sendAlertEmail(content, env = process.env, fetchImpl = glo
     const response = await fetchImpl(url, { ...options, signal: AbortSignal.timeout(10_000) });
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).slice(0, 300);
+      const sanitizedDetail = redactText(detail, env).slice(0, 160);
+      const errorMsg = `${config.provider} HTTP ${response.status}${detail ? `: ${sanitizedDetail}` : ""}`;
+      
+      // Special handling for Resend unverified sender error
+      let resendUnverified = false;
+      if (config.provider === "resend" && response.status === 403 && detail.includes("verified")) {
+        resendUnverified = true;
+        console.error("[AquaGridIncident] Resend sender not verified. Use a verified domain/sender in ALERT_EMAIL_FROM, or test with your Resend account email as ALERT_EMAIL_TO.");
+      }
+      
       return {
         ok: false,
-        error: `${config.provider} HTTP ${response.status}${detail ? `: ${redactText(detail, env).slice(0, 160)}` : ""}`,
+        error: errorMsg,
+        resendUnverified,
+        httpStatus: response.status,
       };
     }
     return { ok: true, provider: config.provider };
@@ -570,7 +665,20 @@ export async function processIncident(input, event = {}, env = process.env, fetc
     securitySignals: [],
     immediate: input.immediate === true,
   };
-  applySecurityRules(incident, accountId, ipHash, now);
+  const { strikeGroup, strikeCount } = applySecurityRules(incident, accountId, ipHash, now);
+  // Explicit CRITICAL severity (from input or security rules) always alerts immediately.
+  if (incident.severity === "critical") incident.immediate = true;
+  // 3-strike rule: first two strike events are logged silently; the 3rd alerts immediately.
+  // Already-critical immediate events (e.g. 5xx) still alert on the first occurrence.
+  const silentThreeStrike = Boolean(strikeGroup && strikeCount < 3 && !incident.immediate);
+  // Only events that actually belong to the 3-strike sequence are tracked as strike groups;
+  // immediate critical events (e.g. 5xx) keep normal duplicate grouping/attempt counts.
+  const isRepeatedStrikeCategory = incident.category === "repeated_login_failures" ||
+    incident.category === "repeated_pin_failures" ||
+    incident.category === "repeated_device_failures";
+  const trackedStrikeGroup = strikeGroup && (silentThreeStrike || isRepeatedStrikeCategory)
+    ? strikeGroup
+    : null;
 
   const fingerprint = computeFingerprint(incident, accountId);
   const existing = incidents.get(fingerprint);
@@ -581,7 +689,10 @@ export async function processIncident(input, event = {}, env = process.env, fetc
   if (existing && now - new Date(existing.firstSeenAt).getTime() <= DEDUPE_WINDOW_MS) {
     grouped = true;
     const wasCritical = existing.severity === "critical";
-    existing.attempts += attempts;
+    const isStrikeGroup = Boolean(existing.strikeGroup);
+    existing.attempts = isStrikeGroup
+      ? Math.max(existing.attempts, incident.attempts)
+      : existing.attempts + attempts;
     existing.lastSeenAt = new Date(now).toISOString();
     existing.severity = bumpSeverity(existing.severity, incident.severity);
     if (incident.securitySignals.length) {
@@ -598,25 +709,42 @@ export async function processIncident(input, event = {}, env = process.env, fetc
     const sinceLastEmail = now - new Date(existing.lastEmailedAt || existing.firstSeenAt).getTime();
     const escalated = ESCALATION_ATTEMPTS.has(existing.attempts);
     const newCriticalAlert = !wasCritical && existing.severity === "critical";
-    const criticalReminder = existing.severity === "critical" && incident.immediate && sinceLastEmail >= CRITICAL_REMINDER_MS;
-    shouldEmail = newCriticalAlert || criticalReminder || (escalated && sinceLastEmail >= EMAIL_COOLDOWN_MS);
+    const criticalReminder = existing.severity === "critical" && incident.immediate &&
+      sinceLastEmail >= (isStrikeGroup ? EMAIL_COOLDOWN_MS : CRITICAL_REMINDER_MS);
+    shouldEmail = (newCriticalAlert || criticalReminder || (escalated && sinceLastEmail >= EMAIL_COOLDOWN_MS))
+      && !silentThreeStrike;
   } else {
     const id = `agr-${fingerprint.slice(0, 12)}`;
+    const accountHash = hashIdentifier(incident.accountId);
+    const priorStrikeActivity = trackedStrikeGroup
+      ? activityLog
+          .filter((a) => a.kind === "incident" && a.strikeGroup === trackedStrikeGroup &&
+            a.accountHash === accountHash &&
+            (strikeGroup === "login" || a.ipHash === ipHash) &&
+            now - Date.parse(a.timestamp) <= DEDUPE_WINDOW_MS)
+          .map((a) => ({ timestamp: a.timestamp, severity: a.severity, action: a.action, message: a.message }))
+          .reverse()
+          .slice(-7)
+      : [];
     record = {
       ...incident,
       id,
-      firstSeenAt: incident.timestamp,
+      firstSeenAt: priorStrikeActivity[0]?.timestamp || incident.timestamp,
       lastSeenAt: incident.timestamp,
-      groupedCount: 1,
+      groupedCount: trackedStrikeGroup ? incident.attempts : 1,
+      strikeGroup: trackedStrikeGroup,
       lastEmailedAt: null,
-      recentActivity: [{ timestamp: incident.timestamp, severity: incident.severity, action: incident.action, message: incident.message }],
+      recentActivity: [
+        ...priorStrikeActivity,
+        { timestamp: incident.timestamp, severity: incident.severity, action: incident.action, message: incident.message },
+      ],
     };
     incidents.set(fingerprint, record);
     if (incidents.size > MAX_STORED_INCIDENTS) {
       const oldest = incidents.keys().next().value;
       incidents.delete(oldest);
     }
-    shouldEmail = true;
+    shouldEmail = !silentThreeStrike;
   }
 
   appendActivity({
@@ -635,12 +763,14 @@ export async function processIncident(input, event = {}, env = process.env, fetc
     attempts: record.attempts,
     ipHash,
     device: record.device,
+    strikeGroup: record.strikeGroup || null,
     securitySignals: record.securitySignals,
   });
 
   let emailSent = false;
   let emailQueued = false;
   let emailDeferred = false;
+  let emailError = null;
 
   if (shouldEmail) {
     if (canSendEmailNow(now)) {
@@ -656,11 +786,19 @@ export async function processIncident(input, event = {}, env = process.env, fetc
         attempts: 0,
         nextAttemptAt: now,
       });
-      emailSent = await attemptDelivery(content, env, fetchImpl, deliveryId, now);
-      emailQueued = !emailSent;
+      const deliveryResult = await attemptDelivery(content, env, fetchImpl, deliveryId, now);
+      emailSent = deliveryResult;
+      emailQueued = !deliveryResult;
+      if (!deliveryResult) {
+        const pending = pendingDeliveries.get(deliveryId);
+        if (pending) {
+          emailError = pending.attempts > 0 ? "retry_scheduled" : "provider_error";
+        }
+      }
       if (emailSent) record.lastEmailedAt = new Date(now).toISOString();
     } else {
       emailDeferred = true;
+      emailError = "rate_limited";
       console.warn("[AquaGridIncident] Email alert rate cap reached; activity logged and grouped:",
         JSON.stringify({ id: record.id, severity: record.severity, attempts: record.attempts }));
     }
@@ -676,6 +814,7 @@ export async function processIncident(input, event = {}, env = process.env, fetc
     emailSent,
     emailQueued,
     emailDeferred,
+    emailError,
   };
 }
 

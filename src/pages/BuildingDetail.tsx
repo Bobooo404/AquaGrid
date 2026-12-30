@@ -17,6 +17,7 @@ import {
   type LocalTankHistory,
 } from "../lib/liveTankHistory";
 import TankGrid from "../components/TankGrid";
+import { reportIncident } from "../lib/errorReporter";
 
 interface BuildingDetailProps {
   building: Building;
@@ -153,11 +154,21 @@ export default function BuildingDetail({
   };
 
   const handlePinConfirm = async () => {
+    const action = pinAction;
     if (pinValue !== CONFIRM_PIN) {
       setPinError("Incorrect PIN. Changes were not applied.");
+      reportIncident({
+        eventType: "security_event",
+        severity: "medium",
+        category: "confirmation_pin_failure",
+        page: `buildings/${building.name}`,
+        action: action?.type === "thresholds" ? "Confirm threshold changes (PIN)" : "Confirm valve control action (PIN)",
+        message: "Incorrect PIN. Changes were not applied.",
+        details: { buildingId: building.id },
+        strikeTracked: true,
+      });
       return;
     }
-    const action = pinAction;
     closePinPrompt();
     if (!action) return;
     if (action.type === "thresholds") {

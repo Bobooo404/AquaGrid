@@ -32,6 +32,8 @@ export interface IncidentInput {
   category?: string;
   details?: Record<string, unknown>;
   immediate?: boolean;
+  /** Bypass the short client-side throttle so the server can count 3-strike attempts accurately. */
+  strikeTracked?: boolean;
 }
 
 interface ReportContext {
@@ -107,6 +109,7 @@ function getDeviceInfo(): Record<string, unknown> {
 }
 
 function shouldThrottleClient(incident: IncidentInput, page: string): boolean {
+  if (incident.strikeTracked) return false;
   const key = [
     incident.eventType || "frontend_error",
     sanitizeText(incident.message, 160).toLowerCase(),
@@ -189,6 +192,7 @@ export function reportAuthEvent(
       ? "Sign-in attempt failed (invalid email or password)"
       : "Successful sign-in"),
     details: extra?.details,
+    strikeTracked: outcome === "auth_failure",
   });
 }
 
@@ -196,6 +200,7 @@ export function reportActionError(input: IncidentInput): void {
   reportIncident({
     eventType: "device_communication",
     severity: "high",
+    strikeTracked: true,
     ...input,
     action: input.action || context.action,
   });

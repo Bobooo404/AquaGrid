@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildEmailContent,
   flushDueRetries,
+  getAlertRecipient,
   processIncident,
   redactText,
   sanitizeDetails,
@@ -14,6 +15,7 @@ import { handler as proxyHandler } from "../netlify/functions/api-proxy.mjs";
 const env = {
   RESEND_API_KEY: "re_test_SUPER_SECRET_KEY_12345",
   ALERT_EMAIL_FROM: "AquaGrid Monitoring <alerts@manurobotics.com>",
+  ALERT_EMAIL_TO: "alerts@aquagrid.test",
 };
 
 function makeFetch(responses = []) {
@@ -72,6 +74,12 @@ test("redacts secrets, tokens, passwords and sensitive query parameters", () => 
   assert.equal(details.nested.ok, "safe");
 });
 
+test("requires a valid ALERT_EMAIL_TO recipient without a fallback", () => {
+  assert.equal(getAlertRecipient(env), env.ALERT_EMAIL_TO);
+  assert.throws(() => getAlertRecipient({}), /ALERT_EMAIL_TO must be configured/);
+  assert.throws(() => getAlertRecipient({ ALERT_EMAIL_TO: "not-an-email" }), /ALERT_EMAIL_TO must be configured/);
+});
+
 test("sends a complete sanitized alert email to the configured production address", async () => {
   const { fetchImpl, calls } = makeFetch();
   const result = await processIncident({
@@ -94,7 +102,7 @@ test("sends a complete sanitized alert email to the configured production addres
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "https://api.resend.com/emails");
   const email = JSON.parse(calls[0].options.body);
-  assert.deepEqual(email.to, ["production@manurobotics.com"]);
+  assert.deepEqual(email.to, [env.ALERT_EMAIL_TO]);
   for (const expected of [
     "Account ID:       admin@aquagrid.io",
     "Affected page:    buildings/MAJ101",
@@ -153,15 +161,25 @@ test("escalates repeated login failures and suspicious sign-ins to immediate cri
     action: "sign-in",
     message: "Invalid email or password",
   };
-  let last;
+  const results = [];
   for (let i = 0; i < 5; i += 1) {
-    last = await processIncident(fail, makeEvent({ headers: { "x-nf-client-connection-ip": "198.51.100.7" } }),
-      env, fetchImpl, BASE_NOW + 100_000 + i * 1_000);
+    results.push(await processIncident(fail, makeEvent({ headers: { "x-nf-client-connection-ip": "198.51.100.7" } }),
+      env, fetchImpl, BASE_NOW + 100_000 + i * 1_000));
   }
-  assert.equal(last.severity, "critical");
-  assert.equal(last.emailSent, true);
-  assert.equal(last.category, "repeated_login_failures");
-  assert.ok(calls.some((c) => JSON.parse(c.options.body).subject.startsWith("[CRITICAL]")));
+  // Failures 1 & 2 are silent; the 3rd sends the CRITICAL alert; 4th & 5th do not spam.
+  assert.equal(results[0].emailSent, false);
+  assert.equal(results[1].emailSent, false);
+  assert.equal(results[2].severity, "critical");
+  assert.equal(results[2].category, "repeated_login_failures");
+  assert.equal(results[2].attempts, 3);
+  assert.equal(results[2].emailSent, true);
+  assert.equal(results[3].emailSent, false);
+  assert.equal(results[4].emailSent, false);
+  assert.equal(calls.length, 1);
+  const alert = JSON.parse(calls[0].options.body);
+  assert.ok(alert.subject.startsWith("[CRITICAL]"));
+  assert.match(alert.text, /Number of attempts:\s+3 \(grouped duplicates: 3\)/);
+  assert.match(alert.text, /Recent related activity \(3\)/);
 
   const beforeCalls = calls.length;
   const suspicious = await processIncident({
@@ -245,7 +263,7 @@ test("buildEmailContent includes all required fields", () => {
     securitySignals: [],
     recentActivity: [],
   }, env);
-  assert.equal(content.to, "production@manurobotics.com");
+  assert.equal(content.to, env.ALERT_EMAIL_TO);
   assert.match(content.text, /Number of attempts:\s+4/);
   assert.match(content.text, /HTTP status:\s+504/);
   assert.match(content.text, /Device \/ browser:\s+Chrome\/120/);
@@ -254,7 +272,9 @@ test("buildEmailContent includes all required fields", () => {
 test("api-proxy preserves existing responses while monitoring backend failures", async () => {
   const originalFetch = globalThis.fetch;
   const originalKey = process.env.RESEND_API_KEY;
+  const originalRecipient = process.env.ALERT_EMAIL_TO;
   process.env.RESEND_API_KEY = env.RESEND_API_KEY;
+  process.env.ALERT_EMAIL_TO = env.ALERT_EMAIL_TO;
   const sent = [];
   globalThis.fetch = async (url, options) => {
     if (String(url).startsWith("https://api.resend.com")) {
@@ -276,7 +296,7 @@ test("api-proxy preserves existing responses while monitoring backend failures",
     }));
     assert.equal(failed.statusCode, 503);
     assert.equal(failed.body, '{"detail":"service unavailable"}');
-    assert.ok(sent.some((email) => email.to.includes("production@manurobotics.com") && email.subject.startsWith("[CRITICAL]")));
+    assert.ok(sent.some((email) => email.to.includes(env.ALERT_EMAIL_TO) && email.subject.startsWith("[CRITICAL]")));
 
     const badJson = await proxyHandler(makeEvent("not-json", {
       queryStringParameters: { endpoint: "remote-state-change" },
@@ -289,5 +309,104 @@ test("api-proxy preserves existing responses while monitoring backend failures",
     globalThis.fetch = originalFetch;
     if (originalKey === undefined) delete process.env.RESEND_API_KEY;
     else process.env.RESEND_API_KEY = originalKey;
+    if (originalRecipient === undefined) delete process.env.ALERT_EMAIL_TO;
+    else process.env.ALERT_EMAIL_TO = originalRecipient;
   }
+});
+
+test("alerts on the first wrong confirmation PIN for threshold and valve actions, then groups duplicates", async () => {
+  const { fetchImpl, calls } = makeFetch();
+  const pinFail = {
+    eventType: "security_event",
+    severity: "medium",
+    category: "confirmation_pin_failure",
+    accountId: "pin-user@aquagrid.io",
+    page: "buildings/Building D1",
+    action: "Confirm threshold changes (PIN)",
+    message: "Incorrect PIN. Changes were not applied.",
+    details: { buildingId: "D1" },
+  };
+  const event = makeEvent({}, { headers: { "x-nf-client-connection-ip": "198.51.100.21" } });
+  const results = [];
+  for (let i = 0; i < 4; i += 1) {
+    results.push(await processIncident(pinFail, event, env, fetchImpl, BASE_NOW + 400_000 + i * 1_000));
+  }
+  assert.equal(results[0].emailSent, true);
+  assert.equal(results[1].grouped, true);
+  assert.equal(results[1].emailSent, false);
+  assert.equal(results[2].emailSent, false);
+  assert.equal(results[3].emailSent, false);
+  assert.equal(calls.length, 1);
+  const alert = JSON.parse(calls[0].options.body);
+  assert.ok(alert.subject.startsWith("[HIGH]"));
+  assert.match(alert.text, /Action performed: Confirm threshold changes \(PIN\)/);
+  assert.match(alert.text, /Incorrect PIN\. Changes were not applied\./);
+  assert.equal(alert.text.includes("1111"), false);
+
+  const valvePin = await processIncident({
+    ...pinFail,
+    action: "Confirm valve control action (PIN)",
+  }, event, env, fetchImpl, BASE_NOW + 405_000);
+  assert.equal(valvePin.emailSent, true);
+  assert.equal(calls.length, 2);
+});
+
+test("alerts on the first field-node offline / no changes applied threshold or valve error", async () => {
+  const { fetchImpl, calls } = makeFetch();
+  const offline = {
+    eventType: "device_communication",
+    severity: "high",
+    accountId: "offline-user@aquagrid.io",
+    page: "buildings/Building D1",
+    action: "Update tank thresholds",
+    message: "Field-node offline  No changes applied",
+    endpoint: "/.netlify/functions/api-proxy?endpoint=remote-change-threshold",
+  };
+  const event = makeEvent({}, { headers: { "x-nf-client-connection-ip": "198.51.100.22" } });
+  const results = [];
+  for (let i = 0; i < 4; i += 1) {
+    results.push(await processIncident(offline, event, env, fetchImpl, BASE_NOW + 500_000 + i * 1_000));
+  }
+  assert.equal(results[0].emailSent, true);
+  assert.equal(results[1].grouped, true);
+  assert.equal(results[1].emailSent, false);
+  assert.equal(results[2].emailSent, false);
+  assert.equal(results[3].emailSent, false);
+  assert.equal(calls.length, 1);
+  const alert = JSON.parse(calls[0].options.body);
+  assert.ok(alert.subject.startsWith("[HIGH]"));
+  assert.match(alert.text, /Field-node offline/);
+  assert.match(alert.text, /Action performed: Update tank thresholds/);
+
+  const valveOffline = await processIncident({
+    ...offline,
+    action: "Change valve state",
+    endpoint: "/.netlify/functions/api-proxy?endpoint=remote-state-change",
+  }, event, env, fetchImpl, BASE_NOW + 505_000);
+  assert.equal(valveOffline.emailSent, true);
+  assert.equal(calls.length, 2);
+});
+
+test("fresh CRITICAL device_communication incident sends email immediately (not suppressed by 3-strike)", async () => {
+  const { fetchImpl, calls } = makeFetch();
+  const criticalIncident = {
+    eventType: "device_communication",
+    severity: "critical",  // Explicit CRITICAL severity
+    accountId: "critical-user@aquagrid.io",
+    page: "buildings/Building D1",
+    action: "Save threshold",
+    message: "Critical device communication failure",
+    endpoint: "/.netlify/functions/api-proxy?endpoint=remote-change-threshold",
+    attempts: 1,
+  };
+  const event = makeEvent({}, { headers: { "x-nf-client-connection-ip": "198.51.100.30" } });
+  const result = await processIncident(criticalIncident, event, env, fetchImpl, BASE_NOW + 600_000);
+  assert.equal(result.grouped, false);
+  assert.equal(result.emailSent, true);
+  assert.equal(result.emailQueued, false);
+  assert.equal(result.emailError, null);
+  assert.equal(calls.length, 1);
+  const alert = JSON.parse(calls[0].options.body);
+  assert.ok(alert.subject.startsWith("[CRITICAL]"));
+  assert.match(alert.text, /Critical device communication failure/);
 });

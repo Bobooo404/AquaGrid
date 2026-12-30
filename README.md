@@ -38,7 +38,7 @@ Server-side incident ingestion and alerting live in `netlify/functions/incident-
 (with shared logic in `netlify/functions/_lib/incident-core.mjs`). The frontend only sends
 sanitized metadata via `src/lib/errorReporter.ts`; it never sees email credentials or secrets.
 
-- **Recipient:** defaults to `production@manurobotics.com` (`ALERT_EMAIL_TO` override).
+- **Recipient:** required server-side `ALERT_EMAIL_TO` environment variable; there is no fallback recipient.
 - **Email delivery:** configure one server-side provider in the Netlify site env vars:
   `RESEND_API_KEY` (preferred), or `SENDGRID_API_KEY`, or `MAILGUN_API_KEY` + `MAILGUN_DOMAIN`.
   See `.env.example`. Without a provider key, incidents are logged and deliveries are queued
@@ -47,8 +47,12 @@ sanitized metadata via `src/lib/errorReporter.ts`; it never sees email credentia
   responses, device communication failures, upstream 5xx/504, repeated login failures,
   suspicious sign-ins, excessive API requests, and unauthorized access patterns.
 - **Protection:** duplicate errors are grouped by fingerprint with attempt counts and email
-  cooldowns; critical/security threats send immediate alerts; failed emails retry with
-  exponential backoff; passwords, tokens, cookies and API secrets are always redacted.
+  cooldowns; threshold and valve errors (wrong confirmation PIN, "Field-node offline — No
+  changes applied", API/device failures) email on the first occurrence and then group
+  duplicates silently; sign-in failures use a 3-strike rule (first two logged silently,
+  3rd sends an immediate CRITICAL alert with the full attempt sequence); critical/security
+  threats send immediate alerts; failed emails retry with exponential backoff; passwords,
+  tokens, cookies and API secrets are always redacted.
 - **Incident records:** sanitized structured JSON lines are written to Netlify Function logs.
 
 
